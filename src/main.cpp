@@ -472,6 +472,7 @@ int main(int argc, char** argv) {
                 // conf는 "최근 갱신된(=최근 흐려진 정도까지 반영된) 템플릿"과 비교해
                 // 자세/블러 변화에는 관대하되, 갱신 자체는 원본 anchor 검증을 통과한 것만
                 // 반영되므로 드리프트 방지 효과는 유지된다.
+                tracker.setDiagFrame(current_frame.frame_count); // [진단 EO-37]
                 Tracker::TrackingResult res = tracker.update(processed_img,
                 acq_manager.getTargetTemplate(), acq_manager.getTargetDescriptors());
                 isFound = res.success;
