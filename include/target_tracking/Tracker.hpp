@@ -67,6 +67,9 @@ public:
                                   const cv::Rect& tightObjectRectRel = cv::Rect());
 
     float verifyCandidate(const cv::Mat& currentROI, const cv::Mat& refDescriptors, const cv::Mat& refTemplate);
+    // [진단 EO-37] 영상 프레임 번호 전달 (diag 브랜치 전용, main 병합 금지)
+    void setDiagFrame(int f) {m_diagFrame = f;}
+    int m_diagFrame = -1;
 
 private:
     cv::Ptr<cv::Tracker> m_tracker; // 추적기 객체 포인터

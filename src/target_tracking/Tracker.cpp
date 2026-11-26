@@ -4,6 +4,50 @@
 #include <iostream>
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+
+// [진단 EO-37] verifyTarget 입력(ROI·템플릿)과 원값(NCC raw, ORB 매칭 수)을 덤프.
+// 환경변수 EO_DIAG_VERIFY=<태그> 일 때만 동작. diag 브랜치 전용, main 병합 금지.
+static void dumpVerifyDiag(int frame, const cv::Mat& roi, const cv::Mat& tmpl, const cv::Mat& refDesc,
+                           float finalConf, cv::Ptr<cv::ORB>& orb, cv::Ptr<cv::DescriptorMatcher>& matcher) {
+    const char* tag = std::getenv("EO_DIAG_VERIFY");
+    if (!tag || roi.empty()) return;
+    const std::string dir = "logs/diag/";
+    std::filesystem::create_directories(dir);
+    const std::string pre = dir + tag + "_f" + std::to_string(frame);
+    cv::imwrite(pre + "_roi.png", roi);
+    if (!tmpl.empty()) cv::imwrite(pre + "_tmpl.png", tmpl);
+
+    // NCC 원값: calculateNCCConfidence와 같은 전처리(템플릿 크기로 리사이즈, 채널 맞춤)
+    double nccRaw = -2.0;
+    if (!tmpl.empty()) {
+        cv::Mat r;
+        cv::resize(roi, r, tmpl.size());
+        if (r.channels() != tmpl.channels())
+            cv::cvtColor(r, r, tmpl.channels() == 1 ? cv::COLOR_BGR2GRAY : cv::COLOR_GRAY2BGR);
+        cv::Mat res;
+        cv::matchTemplate(r, tmpl, res, cv::TM_CCOEFF_NORMED);
+        cv::minMaxLoc(res, nullptr, &nccRaw);
+    }
+    // ORB: calculateORBConfidence와 같은 기준(Hamming 거리 < 80)
+    std::vector<cv::KeyPoint> kp;
+    cv::Mat desc;
+    orb->detectAndCompute(roi, cv::noArray(), kp, desc);
+    int good = 0;
+    if (!desc.empty() && !refDesc.empty()) {
+        std::vector<cv::DMatch> m;
+        matcher->match(refDesc, desc, m);
+        for (const auto& x : m) if (x.distance < 80.0) good++;
+    }
+    const std::string csvPath = dir + tag + "_verify.csv";
+    const bool newFile = !std::filesystem::exists(csvPath);
+    std::ofstream f(csvPath, std::ios::app);
+    if (newFile) f << "frame,roi_w,roi_h,tmpl_w,tmpl_h,ncc_raw,ref_desc,cur_kp,good_match,final_conf\n";
+    f << frame << "," << roi.cols << "," << roi.rows << "," << tmpl.cols << "," << tmpl.rows << ","
+      << nccRaw << "," << refDesc.rows << "," << kp.size() << "," << good << "," << finalConf << "\n";
+}
 
 Tracker::Tracker()
     : m_confidence(0.0f), m_isInitialized(false) {
@@ -133,6 +177,7 @@ Tracker::TrackingResult Tracker::update(const cv::Mat& frame, const cv::Mat& ref
             if (m_frameCount % 5 == 0) {
                 auto t_verify_start = std::chrono::steady_clock::now();
                 m_confidence = verifyTarget(currentROI, refTemplate, refDescriptors);
+                dumpVerifyDiag(m_diagFrame, currentROI, refTemplate, refDescriptors, m_confidence, m_orb, m_matcher);
                 metric_verify_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t_verify_start).count();
             }
