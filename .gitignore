@@ -35,3 +35,7 @@ data/rec_data/*.mjpeg
 data/test_preview.mp4
 data/aircraft/*.mp4
 *.mjpeg
+
+# STM32CubeIDE 빌드 결과물
+firmware/**/Debug/
+firmware/**/Release/
