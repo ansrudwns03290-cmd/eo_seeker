@@ -19,7 +19,8 @@ constexpr int   kLargeArea  = 80 * 80;  // 이 면적을 넘는 표적은 0.5 �
 constexpr float kLargeScale = 0.5f;
 // [EO-39 후보 2] KCF 입력 bbox(=탐색창의 1/2)를 원 ROI보다 작게 넘겨 해상도는 유지하고 패치 넓이만 줄인다.
 // 출력 bbox는 toOrigBox에서 원 ROI 크기로 고정되므로 좌표 출력에는 영향 없음. 1.0이면 기존 동작.
-constexpr float kSearchBoxScale = 0.8f;
+// 12/10: 0.8은 move_v_fast track_ratio −0.26으로 강건성 탈락(재시작 직후 위치 어긋남 → 5프레임 검증 0점) → 0.9로 완화
+constexpr float kSearchBoxScale = 0.9f;
 
 /**
  * @brief 배율 결정. s = min(정책 배율, maxSide / 원 ROI 긴 변)

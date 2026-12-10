@@ -81,7 +81,7 @@ TEST(KcfGeometry, BoxScaleShrinksSizeKeepsCenter) {
     cv::Rect small = toKcfBox(orig, s, kcfFrame, kMaxSide, kSearchBoxScale);
 
     EXPECT_EQ(full.size(),  cv::Size(72, 90));         // 기존 동작 (boxScale 기본값 1.0)
-    EXPECT_EQ(small.size(), cv::Size(54, 72));         // 70x89 * 0.8 = 56x71 -> 스냅 54x72
+    EXPECT_EQ(small.size(), cv::Size(64, 80));         // 70x89 * 0.9 = 63x80 -> 스냅 64x80
     EXPECT_TRUE(isSmooth(small.width));
     EXPECT_TRUE(isSmooth(small.height));
     EXPECT_NEAR(center(small).x, center(full).x, 1.0f);
