@@ -164,7 +164,11 @@ GDB로 붙으면 MSVC의 예외 처리 방식을 이해하지 못해 실행 시�
 > sudo apt install libgtk-3-dev
 > ```
 > 이 패키지 없이 `cmake --preset pi-debug`를 실행하면 vcpkg install 단계에서 gtk 관련 오류로 멈춥니다.
-
+> ⚠️ **BLAS (EO-39)**: OpenCV KCF의 PCA 행렬곱이 시스템 BLAS를 사용한다. Reference BLAS(`libblas3`) 대신 OpenBLAS를 설치하고 **단일 스레드**로 실행한다 (멀티스레드는 오버서브스크립션으로 지터 증가, 측정 근거는 EO-39).
+> ```bash
+> sudo apt install libopenblas0-pthread
+> OPENBLAS_NUM_THREADS=1 ./build/pi-release/eo_seeker <영상|카메라>
+> ```
 ---
 
 ## 트러블슈팅

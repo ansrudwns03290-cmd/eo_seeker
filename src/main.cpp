@@ -235,6 +235,16 @@ int main(int argc, char** argv) {
     FileLogger file_logger(argc, argv);
 
     std::cout << "[Config] GUI 실시간 표시: " << (showGui ? "ON" : "OFF (EO_SEEKER_NO_DISPLAY=1)") << std::endl;
+    // [EO-39] OpenBLAS는 시작 시점에 OPENBLAS_NUM_THREADS를 읽으므로 코드에서 바꿀 수 없다.
+    // 누락 시 멀티스레드로 돌아가 p95·지터가 악화되므로(EO-39 실측) 시작 시 경고만 출력한다.
+    {
+        const char* blasThreads = std::getenv("OPENBLAS_NUM_THREADS");
+        if (!blasThreads || std::string(blasThreads) != "1") {
+            std::cerr << "[Config][WARN] OPENBLAS_NUM_THREADS=1 미설정 (현재: "
+                      << (blasThreads ? blasThreads : "unset")
+                      << ") - 처리시간·지터가 기준선과 달라질 수 있음 (EO-39)" << std::endl;
+        }
+    }
 
     // [Metrics] 프레임별 구간(read/preprocess/track/control/servo/visualize) 소요시간을
     // CSV로 기록한다 (콘솔의 [Timing] 요약과 별개로, 세션 종료 후 정밀 분석용).
