@@ -17,6 +17,9 @@ namespace kcfgeom {
 constexpr int   kMaxSide    = 96;       // KCF 입력 bbox 긴 변 상한 (FFT 패치 긴 변 192px)
 constexpr int   kLargeArea  = 80 * 80;  // 이 면적을 넘는 표적은 0.5 배율 (기존 KCF 내부 max_patch_size와 동일 기준)
 constexpr float kLargeScale = 0.5f;
+// [EO-39 후보 2] KCF 입력 bbox(=탐색창의 1/2)를 원 ROI보다 작게 넘겨 해상도는 유지하고 패치 넓이만 줄인다.
+// 출력 bbox는 toOrigBox에서 원 ROI 크기로 고정되므로 좌표 출력에는 영향 없음. 1.0이면 기존 동작.
+constexpr float kSearchBoxScale = 0.8f;
 
 /**
  * @brief 배율 결정. s = min(정책 배율, maxSide / 원 ROI 긴 변)
@@ -34,7 +37,8 @@ int snapSmooth(int v, int maxV = kMaxSide);
  * 경계에서는 크기를 자르지 않고 위치만 옮긴다(스냅한 크기 유지).
  * @param kcfFrame 배율 적용 후 KCF에 들어가는 프레임 크기
  */
-cv::Rect toKcfBox(const cv::Rect& orig, float s, cv::Size kcfFrame, int maxSide = kMaxSide);
+cv::Rect toKcfBox(const cv::Rect& orig, float s, cv::Size kcfFrame, int maxSide = kMaxSide,
+                  float boxScale = 1.0f);
 
 /**
  * @brief KCF 출력 bbox -> 원본 bbox. 중심만 /s 후 반올림하고, 크기는 origSize로 고정.

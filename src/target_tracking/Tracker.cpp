@@ -576,7 +576,10 @@ void Tracker::startKcf(const cv::Mat& frame, const cv::Rect& origBox, bool small
     m_kcfScale  = kcfgeom::computeScale(origBox.size(), smallMode);
 
     cv::Mat kcfFrame = makeKcfFrame(frame);
-    const cv::Rect kcfBox = kcfgeom::toKcfBox(origBox, m_kcfScale, kcfFrame.size());
+    // [EO-39 후보 2] 탐색창 축소. 소형 모드(확대)는 검증 영상이 없어 기존 동작 유지
+    const float boxScale = smallMode ? 1.0f : kcfgeom::kSearchBoxScale;
+    const cv::Rect kcfBox = kcfgeom::toKcfBox(origBox, m_kcfScale, kcfFrame.size(),
+                                              kcfgeom::kMaxSide, boxScale);
     m_kcfPatch = cv::Size(kcfBox.width * 2, kcfBox.height * 2);
 
     // resize=false: KCF 내부 1회 1/2 축소를 끄고 외부 배율 하나로 단일화 -> FFT 패치 = 2 × kcfBox

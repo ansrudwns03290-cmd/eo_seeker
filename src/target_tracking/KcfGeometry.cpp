@@ -36,12 +36,12 @@ int snapSmooth(int v, int maxV) {
     return best;
 }
 
-cv::Rect toKcfBox(const cv::Rect& orig, float s, cv::Size kcfFrame, int maxSide) {
+cv::Rect toKcfBox(const cv::Rect& orig, float s, cv::Size kcfFrame, int maxSide, float boxScale) {
     const float cx = (orig.x + orig.width / 2.0f) * s;
     const float cy = (orig.y + orig.height / 2.0f) * s;
 
-    int w = snapSmooth(static_cast<int>(std::lround(orig.width * s)), maxSide);
-    int h = snapSmooth(static_cast<int>(std::lround(orig.height * s)), maxSide);
+    int w = snapSmooth(static_cast<int>(std::lround(orig.width * s * boxScale)), maxSide);
+    int h = snapSmooth(static_cast<int>(std::lround(orig.height * s * boxScale)), maxSide);
     w = std::min(w, kcfFrame.width);
     h = std::min(h, kcfFrame.height);
 

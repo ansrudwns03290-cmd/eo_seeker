@@ -72,6 +72,34 @@ TEST(KcfGeometry, KcfBoxShiftedInsideFrameKeepsSize) {
     EXPECT_TRUE(isSmooth(k.width));
 }
 
+// --- [EO-39 후보 2] boxScale: 크기만 줄고 중심·해상도(배율)는 그대로 ---
+TEST(KcfGeometry, BoxScaleShrinksSizeKeepsCenter) {
+    cv::Rect orig(200, 150, 140, 178);                 // move_h_slow 실측 ROI (로그: kcf box 72x90)
+    float s = computeScale(orig.size(), false);        // 면적 > 6400 -> 0.5
+    cv::Size kcfFrame(static_cast<int>(640 * s), static_cast<int>(480 * s));
+    cv::Rect full  = toKcfBox(orig, s, kcfFrame);
+    cv::Rect small = toKcfBox(orig, s, kcfFrame, kMaxSide, kSearchBoxScale);
+
+    EXPECT_EQ(full.size(),  cv::Size(72, 90));         // 기존 동작 (boxScale 기본값 1.0)
+    EXPECT_EQ(small.size(), cv::Size(54, 72));         // 70x89 * 0.8 = 56x71 -> 스냅 54x72
+    EXPECT_TRUE(isSmooth(small.width));
+    EXPECT_TRUE(isSmooth(small.height));
+    EXPECT_NEAR(center(small).x, center(full).x, 1.0f);
+    EXPECT_NEAR(center(small).y, center(full).y, 1.0f);
+}
+TEST(KcfGeometry, BoxScaleRoundTripKeepsOrigSize) {
+    cv::Rect orig(300, 200, 130, 153);
+    float s = computeScale(orig.size(), false);
+    cv::Rect k = toKcfBox(orig, s, {static_cast<int>(640 * s), static_cast<int>(480 * s)},
+                          kMaxSide, kSearchBoxScale);
+    cv::Rect back = toOrigBox(k, s, orig.size());
+
+    EXPECT_EQ(back.size(), orig.size());               // 출력 bbox 크기는 원 ROI 고정
+    float tol = 0.5f / s + 0.5f;
+    EXPECT_NEAR(center(back).x, center(orig).x, tol);
+    EXPECT_NEAR(center(back).y, center(orig).y, tol);
+}
+
 // --- toOrigBox: 중심 /s, 크기는 원 ROI 고정 ---
 TEST(KcfGeometry, RoundTripCenterErrorBoundedByScale) {
     cv::Rect orig(300, 200, 130, 153);
