@@ -14,6 +14,7 @@
 
 #include "input/VideoInput.hpp"
 #include "common/Frame.hpp"
+#include "common/FrameDropStats.hpp"
 #include "preprocessing/Preprocessor.hpp"
 #include "acquisition/AcquisitionManager.hpp"
 #include "target_tracking/Tracker.hpp"
@@ -256,7 +257,12 @@ int main(int argc, char** argv) {
     if (metrics_csv.is_open()) {
         // [Metrics] track_ms 세부 구간(KCF 코어 / 업스케일 리사이즈 / NCC+ORB 검증 / 30프레임
         // 주기 재추출) 컬럼 추가. TRACK 상태가 아닌 프레임에서는 전부 0으로 채워진다.
-        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf\n";
+        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms\n";
+        // [Metrics] (코드 리뷰 3·4번) 기존 컬럼 위치·의미는 그대로 두고 끝에 추가한다.
+        //   fsm_state        : 이번 프레임 처리 "후" 상태 (기존 정의, 기존 결과와 비교용)
+        //   exec_state       : 이번 프레임에서 실제로 "실행한" 처리의 상태 (switch 진입 시점)
+        //                      예) REACQUIRE 검증 성공 프레임 = exec REACQUIRE / fsm TRACK
+        //   read_interval_ms : 직전 프레임 read() 반환 시각과의 간격 (라이브 드롭 분석용)
         std::cout << "[Metrics] 프레임별 타이밍 CSV 저장 경로: " << metrics_csv_path.string() << std::endl;
     } else {
         std::cerr << "[Metrics] 타이밍 CSV 파일을 열 수 없습니다: " << metrics_csv_path.string() << std::endl;
@@ -413,10 +419,18 @@ int main(int argc, char** argv) {
     cv::Point2f estimated_pos(0, 0);
     cv::Point2f estimated_vel(0,0);
 
+    // [Metrics] (코드 리뷰 4번) 라이브 드롭률 추정용. 기준점은 루프 직전에 읽은 세션 시작 프레임.
+    const double drop_ref_read_ms  = current_frame.read_time_ms;
+    double       prev_read_time_ms = current_frame.read_time_ms;
+    long long    frames_read       = 1; // 세션 시작 프레임 포함
+
     while (true) {
         auto t_read_start = std::chrono::steady_clock::now();
         if (!video_input.read(current_frame)) break;
         t_after_read = std::chrono::steady_clock::now();
+        ++frames_read;
+        const double read_interval_ms = current_frame.read_time_ms - prev_read_time_ms;
+        prev_read_time_ms = current_frame.read_time_ms;
         accum_read_ms += std::chrono::duration<double, std::milli>(t_after_read - t_read_start).count();
 
         // --- 칼만 필터 예측 수행 ---
@@ -473,6 +487,10 @@ int main(int argc, char** argv) {
         float  track_kcf_scale   = 0.0f;
         int    track_kcf_patch_w = 0;
         int    track_kcf_patch_h = 0;
+
+        // [Metrics] (코드 리뷰 3번) 이번 프레임에서 실제로 실행하는 처리의 상태.
+        // fsm.update() 이후의 상태(fsm_state)와 달리, 처리시간 집계를 "실행한 일" 기준으로 나눌 수 있다.
+        const std::string exec_state = fsm.getStateString();
 
         /* FSM 제어부: 현재 상태에 따른 행동 제어 및 조건 처리 */
         switch (fsm.getCurrentState()) {
@@ -774,7 +792,8 @@ int main(int argc, char** argv) {
                         << csv_bbox.x << "," << csv_bbox.y << ","
                         << csv_bbox.width << "," << csv_bbox.height << ","
                         << track_kcf_scale << "," << track_kcf_patch_w << "," << track_kcf_patch_h << ","
-                        << csv_kcf_bbox.x << "," << csv_kcf_bbox.y << "," << conf << "\n";
+                        << csv_kcf_bbox.x << "," << csv_kcf_bbox.y << "," << conf << ","
+                        << exec_state << "," << read_interval_ms << "\n";
         }
 
         // [진단용] 이번 프레임의 "카메라 대기"를 제외한 나머지(전처리~표시~waitKey) 소요 시간 누적
@@ -798,6 +817,14 @@ int main(int argc, char** argv) {
         std::cout << "재획득 성공   : " << stat_reacquire_success << "회" << std::endl;
         std::cout << "재획득 실패   : " << stat_reacquire_fail    << "회" << std::endl;
         std::cout << "종료 사유     : " << exit_reason << std::endl;
+        if (!useFile) {
+            // (코드 리뷰 4번) 라이브 드롭률 추정 — 전제·한계는 common/FrameDropStats.hpp 참고
+            FrameDropEstimate drop = estimateFrameDrops(drop_ref_read_ms, prev_read_time_ms,
+                                                        frames_read, VideoInput::kLiveFps);
+            std::cout << "드롭 추정     : " << drop.dropped << " / " << drop.expected << "프레임 ("
+                      << std::setprecision(2) << 100.0 * drop.drop_rate << "%, 읽음 " << drop.read
+                      << ", 기준 " << VideoInput::kLiveFps << "fps)" << std::endl;
+        }
         std::cout << "=====================" << std::endl;
     }
     std::cout << "[System] 루프 종료" << std::endl;
