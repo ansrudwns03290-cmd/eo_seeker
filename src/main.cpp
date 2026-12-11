@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <array>
 #include <algorithm>
+#include <csignal>
 
 #include "input/VideoInput.hpp"
 #include "common/Frame.hpp"
@@ -214,6 +215,21 @@ static void saveRoiPreset(const std::string& videoPath, const cv::Rect& box) {
               << " -> " << box << std::endl;
 }
 
+// ============================================================
+// [안전 종료] (코드 리뷰 5번) 헤드리스 라이브 시험은 ESC를 쓸 수 없어 Ctrl+C(SIGINT)로 끄게 된다.
+// 기본 SIGINT 동작은 소멸자를 거치지 않고 즉시 종료하므로 ① ServoOutput 소멸자의 중립 복귀·PWM OFF가
+// 실행되지 않고 ② metrics CSV의 마지막 버퍼가 유실된다.
+// 핸들러에서는 플래그만 세우고(시그널 핸들러 안에서 안전한 작업만 수행), 메인 루프가 이를 보고
+// 빠져나와 main()이 정상 반환 → 지역 객체 소멸자(서보 중립 복귀, CSV flush)가 실행되게 한다.
+// 두 번째 신호는 기본 동작으로 되돌려 둬서, 루프가 멈춘 경우에도 Ctrl+C를 한 번 더 누르면 강제 종료된다.
+// ============================================================
+static volatile std::sig_atomic_t g_stop_signal = 0;
+
+static void onStopSignal(int sig) {
+    g_stop_signal = sig;
+    std::signal(sig, SIG_DFL);
+}
+
 int main(int argc, char** argv) {
     // [검증용 스위치] 칼만 필터의 관성(예측 의존)이 "표적을 못 따라가는" 문제의 원인인지
     // 확인하기 위한 임시 진단용 플래그.
@@ -234,6 +250,10 @@ int main(int argc, char** argv) {
 
     // 0. 이 시점부터의 모든 콘솔 출력을 로그 파일에도 자동 저장 (반드시 가장 먼저 생성)
     FileLogger file_logger(argc, argv);
+
+    // [안전 종료] Ctrl+C / kill 시에도 정상 종료 경로(소멸자)를 타도록 핸들러 등록
+    std::signal(SIGINT, onStopSignal);
+    std::signal(SIGTERM, onStopSignal);
 
     std::cout << "[Config] GUI 실시간 표시: " << (showGui ? "ON" : "OFF (EO_SEEKER_NO_DISPLAY=1)") << std::endl;
     // [EO-39] OpenBLAS는 시작 시점에 OPENBLAS_NUM_THREADS를 읽으므로 코드에서 바꿀 수 없다.
@@ -424,9 +444,12 @@ int main(int argc, char** argv) {
     double       prev_read_time_ms = current_frame.read_time_ms;
     long long    frames_read       = 1; // 세션 시작 프레임 포함
 
-    while (true) {
+    while (!g_stop_signal) {
         auto t_read_start = std::chrono::steady_clock::now();
-        if (!video_input.read(current_frame)) break;
+        if (!video_input.read(current_frame)) {
+            exit_reason = useFile ? "EOF" : "CAMERA_READ_FAIL";
+            break;
+        }
         t_after_read = std::chrono::steady_clock::now();
         ++frames_read;
         const double read_interval_ms = current_frame.read_time_ms - prev_read_time_ms;
@@ -764,7 +787,7 @@ int main(int argc, char** argv) {
         // 에러가 날 수 있으므로 showGui일 때만 ESC 입력을 확인한다. 헤드리스 모드에서는
         // 영상 파일이 끝나면(video_input.read 실패) 위쪽 루프 조건에서 자동으로 종료된다.
         if (showGui) {
-            if (cv::waitKey(1) == 27) break; // ESC 누르면 수동 안전 종료
+            if (cv::waitKey(1) == 27) { exit_reason = "ESC"; break; } // ESC 누르면 수동 안전 종료
         }
         auto t_after_visualize = std::chrono::steady_clock::now();
 
@@ -800,6 +823,13 @@ int main(int argc, char** argv) {
         accum_process_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_after_read).count();
     }
 
+    // [안전 종료] 신호로 빠져나온 경우 종료 사유를 신호로 기록 (신호 때문에 read가 실패한 경우도 포함)
+    if (g_stop_signal) {
+        exit_reason = (g_stop_signal == SIGINT) ? "SIGINT" : "SIGTERM";
+        std::cout << "[System] 종료 신호(" << exit_reason << ") 수신 - 정상 종료 경로로 정리합니다 "
+                  << "(서보 중립 복귀, CSV 저장)" << std::endl;
+    }
+
     {
         double elapsed_sec  = (last_timestamp_ms - session_start_ms) / 1000.0;   // 영상 기준
         double wall_sec     = std::chrono::duration<double>(std::chrono::steady_clock::now() - session_start_wall).count();
@@ -832,5 +862,7 @@ int main(int argc, char** argv) {
     if (showGui) {
         cv::destroyAllWindows();
     }
-    return 0;
+    // 신호로 중단된 실행은 셸 관례(128 + 신호 번호, SIGINT=130)로 반환해 스크립트가 정상 완료와 구분하게 한다.
+    // 소멸자(서보 중립 복귀·CSV flush)는 return 이후 그대로 실행된다.
+    return g_stop_signal ? 128 + g_stop_signal : 0;
 }
