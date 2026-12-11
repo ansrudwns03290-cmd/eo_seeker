@@ -599,7 +599,10 @@ int main(int argc, char** argv) {
                         lost_start_frame = -1; // 다음 LOST를 위해 리셋
                     }
                     // 검증 통과 시 추적기 새 위치로 재부팅
-                    tracker.init(current_frame.image, tempBox, acq_manager.getTargetTemplate(), acq_manager.getTargetDescriptors());
+                    // (코드 리뷰 2번) 최초 init·주기 reinit·매 프레임 update와 같은 입력(전처리된 흑백)을 써야 한다.
+                    // 이전에는 컬러 원본(current_frame.image)을 넣어, KCF가 진짜 컬러로 학습을 시작한 뒤
+                    // 다음 프레임부터 흑백→3채널 복사 입력으로 검출하는 입력 불일치가 있었다.
+                    tracker.init(processed_img, tempBox, acq_manager.getTargetTemplate(), acq_manager.getTargetDescriptors());
                     cv::Point2f re_center(tempBox.x + tempBox.width / 2.0f, tempBox.y + tempBox.height / 2.0f);
 
                     state_estimator.update(re_center); // 칼만 필터도 새 위치로 보정
