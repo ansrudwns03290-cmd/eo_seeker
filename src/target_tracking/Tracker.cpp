@@ -586,6 +586,9 @@ void Tracker::startKcf(const cv::Mat& frame, const cv::Rect& origBox, bool small
     // 패치 대비 정답 레이블이 2배 넓었다. resize=false로 바꾸며 이 효과가 사라져 강건성이 무너졌으므로
     // 그 실효값(기본 1/16 × 2)을 명시한다. (EO-33 11/08, 배율 1 실험에서 기준선 수준 회복 확인)
     params.output_sigma_factor = 1.0f / 8.0f;
+    // [EO-39 후보 1] CN(10채널) PCA 압축 차원 2 -> 1. FFT 입력 채널 GRAY 1 + CN 2 = 3 -> 2.
+    // PCA 공분산 행렬곱(압축 전 10채널)은 줄지 않음. 강건성은 EO-8(CN 제거 시 붕괴) 이력이 있어 판정 필수.
+    params.compressed_size = 1;
     m_tracker = cv::TrackerKCF::create(params);
     m_tracker->init(kcfFrame, kcfBox);
 
