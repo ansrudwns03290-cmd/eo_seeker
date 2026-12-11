@@ -61,7 +61,12 @@ def main():
         }
         df = df.iloc[a.warmup:]
         cols = [c for c in TIME_COLS if c in df.columns]
-        for scope, sub in (("TRACK", df[df["fsm_state"] == "TRACK"]), ("ALL", df)):
+        scopes = [("TRACK", df[df["fsm_state"] == "TRACK"]), ("ALL", df)]
+        # 코드 리뷰 3번: exec_state(실제로 실행한 처리의 상태)가 있으면 TRACK_EXEC 범위를 추가로 집계.
+        # 기존 TRACK(처리 후 상태 기준) 정의는 그대로 둬서 과거 결과와 비교 가능. 판정 기준 전환은 별도 결정.
+        if "exec_state" in df.columns:
+            scopes.append(("TRACK_EXEC", df[df["exec_state"] == "TRACK"]))
+        for scope, sub in scopes:
             rows.append({**info, "scope": scope, **summarize(sub, cols)})
 
     os.makedirs(a.out, exist_ok=True)

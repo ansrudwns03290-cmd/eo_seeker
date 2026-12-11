@@ -13,7 +13,7 @@ VideoInput::~VideoInput() {
 bool VideoInput::open(int camera_id) {
     const int W = 640;
     const int H = 480;
-    const int FPS = 30;
+    const int FPS = kLiveFps;
     const int N = 30;
 
     auto pipeline = "libcamerasrc ! video/x-raw, width=" + std::to_string(W) +
@@ -88,6 +88,11 @@ bool VideoInput::read(Frame& frame) {
     frame.width = img.cols;
     frame.height = img.rows;
     frame.frame_count = frame_count_++;        // 64비트 일련번호 부여
+
+    // read() 반환 시각(고해상도). 라이브 드롭률 추정과 프레임 간격(read_interval_ms) 기록용.
+    // (아래 timestamp_ms는 칼만 dt·FSM 타이머용이라 정수 ms·파일 타임코드 규칙을 그대로 유지)
+    frame.read_time_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
 
     // 파일 재생 모드에서는 처리 속도에 좌우되는 실시간 타임스탬프 대신
     // 영상 자체의 타임코드(CAP_PROP_POS_MSEC)를 사용해, 실행할 때마다

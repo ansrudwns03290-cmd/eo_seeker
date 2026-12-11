@@ -171,3 +171,9 @@ add_executable(test_kcf_geometry
 target_include_directories(test_kcf_geometry PRIVATE include)
 target_link_libraries(test_kcf_geometry PRIVATE gtest_main ${OpenCV_LIBS})
 gtest_discover_tests(test_kcf_geometry)
+
+# 라이브 프레임 드롭률 추정(코드 리뷰 4번, NFR-01 드롭률) 단위테스트: 헤더 전용 순수 계산, 의존성 없음.
+add_executable(test_frame_drop_stats tests/test_frame_drop_stats.cpp)
+target_include_directories(test_frame_drop_stats PRIVATE include)
+target_link_libraries(test_frame_drop_stats PRIVATE gtest_main)
+gtest_discover_tests(test_frame_drop_stats)

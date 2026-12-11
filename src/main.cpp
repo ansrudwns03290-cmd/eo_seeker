@@ -11,9 +11,11 @@
 #include <cstdlib>
 #include <array>
 #include <algorithm>
+#include <csignal>
 
 #include "input/VideoInput.hpp"
 #include "common/Frame.hpp"
+#include "common/FrameDropStats.hpp"
 #include "preprocessing/Preprocessor.hpp"
 #include "acquisition/AcquisitionManager.hpp"
 #include "target_tracking/Tracker.hpp"
@@ -213,6 +215,21 @@ static void saveRoiPreset(const std::string& videoPath, const cv::Rect& box) {
               << " -> " << box << std::endl;
 }
 
+// ============================================================
+// [안전 종료] (코드 리뷰 5번) 헤드리스 라이브 시험은 ESC를 쓸 수 없어 Ctrl+C(SIGINT)로 끄게 된다.
+// 기본 SIGINT 동작은 소멸자를 거치지 않고 즉시 종료하므로 ① ServoOutput 소멸자의 중립 복귀·PWM OFF가
+// 실행되지 않고 ② metrics CSV의 마지막 버퍼가 유실된다.
+// 핸들러에서는 플래그만 세우고(시그널 핸들러 안에서 안전한 작업만 수행), 메인 루프가 이를 보고
+// 빠져나와 main()이 정상 반환 → 지역 객체 소멸자(서보 중립 복귀, CSV flush)가 실행되게 한다.
+// 두 번째 신호는 기본 동작으로 되돌려 둬서, 루프가 멈춘 경우에도 Ctrl+C를 한 번 더 누르면 강제 종료된다.
+// ============================================================
+static volatile std::sig_atomic_t g_stop_signal = 0;
+
+static void onStopSignal(int sig) {
+    g_stop_signal = sig;
+    std::signal(sig, SIG_DFL);
+}
+
 int main(int argc, char** argv) {
     // [검증용 스위치] 칼만 필터의 관성(예측 의존)이 "표적을 못 따라가는" 문제의 원인인지
     // 확인하기 위한 임시 진단용 플래그.
@@ -233,6 +250,10 @@ int main(int argc, char** argv) {
 
     // 0. 이 시점부터의 모든 콘솔 출력을 로그 파일에도 자동 저장 (반드시 가장 먼저 생성)
     FileLogger file_logger(argc, argv);
+
+    // [안전 종료] Ctrl+C / kill 시에도 정상 종료 경로(소멸자)를 타도록 핸들러 등록
+    std::signal(SIGINT, onStopSignal);
+    std::signal(SIGTERM, onStopSignal);
 
     std::cout << "[Config] GUI 실시간 표시: " << (showGui ? "ON" : "OFF (EO_SEEKER_NO_DISPLAY=1)") << std::endl;
     // [EO-39] OpenBLAS는 시작 시점에 OPENBLAS_NUM_THREADS를 읽으므로 코드에서 바꿀 수 없다.
@@ -256,7 +277,12 @@ int main(int argc, char** argv) {
     if (metrics_csv.is_open()) {
         // [Metrics] track_ms 세부 구간(KCF 코어 / 업스케일 리사이즈 / NCC+ORB 검증 / 30프레임
         // 주기 재추출) 컬럼 추가. TRACK 상태가 아닌 프레임에서는 전부 0으로 채워진다.
-        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf\n";
+        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms\n";
+        // [Metrics] (코드 리뷰 3·4번) 기존 컬럼 위치·의미는 그대로 두고 끝에 추가한다.
+        //   fsm_state        : 이번 프레임 처리 "후" 상태 (기존 정의, 기존 결과와 비교용)
+        //   exec_state       : 이번 프레임에서 실제로 "실행한" 처리의 상태 (switch 진입 시점)
+        //                      예) REACQUIRE 검증 성공 프레임 = exec REACQUIRE / fsm TRACK
+        //   read_interval_ms : 직전 프레임 read() 반환 시각과의 간격 (라이브 드롭 분석용)
         std::cout << "[Metrics] 프레임별 타이밍 CSV 저장 경로: " << metrics_csv_path.string() << std::endl;
     } else {
         std::cerr << "[Metrics] 타이밍 CSV 파일을 열 수 없습니다: " << metrics_csv_path.string() << std::endl;
@@ -413,10 +439,21 @@ int main(int argc, char** argv) {
     cv::Point2f estimated_pos(0, 0);
     cv::Point2f estimated_vel(0,0);
 
-    while (true) {
+    // [Metrics] (코드 리뷰 4번) 라이브 드롭률 추정용. 기준점은 루프 직전에 읽은 세션 시작 프레임.
+    const double drop_ref_read_ms  = current_frame.read_time_ms;
+    double       prev_read_time_ms = current_frame.read_time_ms;
+    long long    frames_read       = 1; // 세션 시작 프레임 포함
+
+    while (!g_stop_signal) {
         auto t_read_start = std::chrono::steady_clock::now();
-        if (!video_input.read(current_frame)) break;
+        if (!video_input.read(current_frame)) {
+            exit_reason = useFile ? "EOF" : "CAMERA_READ_FAIL";
+            break;
+        }
         t_after_read = std::chrono::steady_clock::now();
+        ++frames_read;
+        const double read_interval_ms = current_frame.read_time_ms - prev_read_time_ms;
+        prev_read_time_ms = current_frame.read_time_ms;
         accum_read_ms += std::chrono::duration<double, std::milli>(t_after_read - t_read_start).count();
 
         // --- 칼만 필터 예측 수행 ---
@@ -473,6 +510,10 @@ int main(int argc, char** argv) {
         float  track_kcf_scale   = 0.0f;
         int    track_kcf_patch_w = 0;
         int    track_kcf_patch_h = 0;
+
+        // [Metrics] (코드 리뷰 3번) 이번 프레임에서 실제로 실행하는 처리의 상태.
+        // fsm.update() 이후의 상태(fsm_state)와 달리, 처리시간 집계를 "실행한 일" 기준으로 나눌 수 있다.
+        const std::string exec_state = fsm.getStateString();
 
         /* FSM 제어부: 현재 상태에 따른 행동 제어 및 조건 처리 */
         switch (fsm.getCurrentState()) {
@@ -599,7 +640,10 @@ int main(int argc, char** argv) {
                         lost_start_frame = -1; // 다음 LOST를 위해 리셋
                     }
                     // 검증 통과 시 추적기 새 위치로 재부팅
-                    tracker.init(current_frame.image, tempBox, acq_manager.getTargetTemplate(), acq_manager.getTargetDescriptors());
+                    // (코드 리뷰 2번) 최초 init·주기 reinit·매 프레임 update와 같은 입력(전처리된 흑백)을 써야 한다.
+                    // 이전에는 컬러 원본(current_frame.image)을 넣어, KCF가 진짜 컬러로 학습을 시작한 뒤
+                    // 다음 프레임부터 흑백→3채널 복사 입력으로 검출하는 입력 불일치가 있었다.
+                    tracker.init(processed_img, tempBox, acq_manager.getTargetTemplate(), acq_manager.getTargetDescriptors());
                     cv::Point2f re_center(tempBox.x + tempBox.width / 2.0f, tempBox.y + tempBox.height / 2.0f);
 
                     state_estimator.update(re_center); // 칼만 필터도 새 위치로 보정
@@ -620,7 +664,9 @@ int main(int argc, char** argv) {
                 isFound = false;
                 conf = 0.0f;
                 if (acq_manager.getTargetTemplate().empty()) break;
-                if (++search_frame_counter & kSearchEveryN != 0) break;
+                // (코드 리뷰 1번) 이전 식 `++c & kSearchEveryN != 0`은 `!=`가 먼저 계산되어 `c & 1`이 됐고,
+                // 의도한 3프레임마다가 아니라 2프레임마다 탐색했다.
+                if (++search_frame_counter % kSearchEveryN != 0) break;
 
                 // 화면 중앙에 마지막 표적 크기 박스를 두고 창을 화면 크기만큼 → 전체 화면 탐색
                 const int W = current_frame.width, H = current_frame.height;
@@ -741,7 +787,7 @@ int main(int argc, char** argv) {
         // 에러가 날 수 있으므로 showGui일 때만 ESC 입력을 확인한다. 헤드리스 모드에서는
         // 영상 파일이 끝나면(video_input.read 실패) 위쪽 루프 조건에서 자동으로 종료된다.
         if (showGui) {
-            if (cv::waitKey(1) == 27) break; // ESC 누르면 수동 안전 종료
+            if (cv::waitKey(1) == 27) { exit_reason = "ESC"; break; } // ESC 누르면 수동 안전 종료
         }
         auto t_after_visualize = std::chrono::steady_clock::now();
 
@@ -769,11 +815,19 @@ int main(int argc, char** argv) {
                         << csv_bbox.x << "," << csv_bbox.y << ","
                         << csv_bbox.width << "," << csv_bbox.height << ","
                         << track_kcf_scale << "," << track_kcf_patch_w << "," << track_kcf_patch_h << ","
-                        << csv_kcf_bbox.x << "," << csv_kcf_bbox.y << "," << conf << "\n";
+                        << csv_kcf_bbox.x << "," << csv_kcf_bbox.y << "," << conf << ","
+                        << exec_state << "," << read_interval_ms << "\n";
         }
 
         // [진단용] 이번 프레임의 "카메라 대기"를 제외한 나머지(전처리~표시~waitKey) 소요 시간 누적
         accum_process_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_after_read).count();
+    }
+
+    // [안전 종료] 신호로 빠져나온 경우 종료 사유를 신호로 기록 (신호 때문에 read가 실패한 경우도 포함)
+    if (g_stop_signal) {
+        exit_reason = (g_stop_signal == SIGINT) ? "SIGINT" : "SIGTERM";
+        std::cout << "[System] 종료 신호(" << exit_reason << ") 수신 - 정상 종료 경로로 정리합니다 "
+                  << "(서보 중립 복귀, CSV 저장)" << std::endl;
     }
 
     {
@@ -793,6 +847,14 @@ int main(int argc, char** argv) {
         std::cout << "재획득 성공   : " << stat_reacquire_success << "회" << std::endl;
         std::cout << "재획득 실패   : " << stat_reacquire_fail    << "회" << std::endl;
         std::cout << "종료 사유     : " << exit_reason << std::endl;
+        if (!useFile) {
+            // (코드 리뷰 4번) 라이브 드롭률 추정 — 전제·한계는 common/FrameDropStats.hpp 참고
+            FrameDropEstimate drop = estimateFrameDrops(drop_ref_read_ms, prev_read_time_ms,
+                                                        frames_read, VideoInput::kLiveFps);
+            std::cout << "드롭 추정     : " << drop.dropped << " / " << drop.expected << "프레임 ("
+                      << std::setprecision(2) << 100.0 * drop.drop_rate << "%, 읽음 " << drop.read
+                      << ", 기준 " << VideoInput::kLiveFps << "fps)" << std::endl;
+        }
         std::cout << "=====================" << std::endl;
     }
     std::cout << "[System] 루프 종료" << std::endl;
@@ -800,5 +862,7 @@ int main(int argc, char** argv) {
     if (showGui) {
         cv::destroyAllWindows();
     }
-    return 0;
+    // 신호로 중단된 실행은 셸 관례(128 + 신호 번호, SIGINT=130)로 반환해 스크립트가 정상 완료와 구분하게 한다.
+    // 소멸자(서보 중립 복귀·CSV flush)는 return 이후 그대로 실행된다.
+    return g_stop_signal ? 128 + g_stop_signal : 0;
 }

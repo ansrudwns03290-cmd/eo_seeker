@@ -10,6 +10,9 @@
  */
 class VideoInput {
 public:
+    // 라이브 카메라(libcamera GStreamer) 요청 fps. 드롭률 추정(FrameDropStats)의 기준값으로도 쓴다.
+    static constexpr int kLiveFps = 30;
+
     VideoInput();
     ~VideoInput();
 
