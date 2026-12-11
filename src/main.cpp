@@ -620,7 +620,9 @@ int main(int argc, char** argv) {
                 isFound = false;
                 conf = 0.0f;
                 if (acq_manager.getTargetTemplate().empty()) break;
-                if (++search_frame_counter & kSearchEveryN != 0) break;
+                // (코드 리뷰 1번) 이전 식 `++c & kSearchEveryN != 0`은 `!=`가 먼저 계산되어 `c & 1`이 됐고,
+                // 의도한 3프레임마다가 아니라 2프레임마다 탐색했다.
+                if (++search_frame_counter % kSearchEveryN != 0) break;
 
                 // 화면 중앙에 마지막 표적 크기 박스를 두고 창을 화면 크기만큼 → 전체 화면 탐색
                 const int W = current_frame.width, H = current_frame.height;
