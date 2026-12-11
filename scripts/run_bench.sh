@@ -35,11 +35,14 @@ if [[ "$(cat $GOV)" != "performance" ]]; then
 fi
 [[ "$(cat $GOV)" == "performance" ]] || { echo "[FAIL] governor 설정 실패"; exit 1; }
 export EO_SEEKER_NO_DISPLAY=1
+export OPENBLAS_NUM_THREADS=1   # EO-39: 작은 행렬곱 병렬화 시 오버서브스크립션·지터 증가 → 단일 스레드 고정
 
 OUT="results/bench_${HASH}_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$OUT/csv"
 { echo "commit=$HASH reps=$REPS date=$(date -Is)"; uname -a
-  echo "governor=$(cat $GOV)"; vcgencmd get_throttled 2>/dev/null || true; } > "$OUT/env.txt"
+  echo "governor=$(cat $GOV)"; vcgencmd get_throttled 2>/dev/null || true
+  echo "blas=$(readlink -f /usr/lib/aarch64-linux-gnu/libblas.so.3) OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-unset}"
+} > "$OUT/env.txt"
 
 ./scripts/log_resources.sh "$OUT/resources.csv" 1 > /dev/null &
 RES_PID=$!
