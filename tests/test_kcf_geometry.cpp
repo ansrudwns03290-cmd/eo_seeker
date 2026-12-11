@@ -87,6 +87,31 @@ TEST(KcfGeometry, BoxScaleShrinksSizeKeepsCenter) {
     EXPECT_NEAR(center(small).x, center(full).x, 1.0f);
     EXPECT_NEAR(center(small).y, center(full).y, 1.0f);
 }
+// --- [EO-39 후보 3] snapSmoothFloor: 이하 최댓값 ---
+TEST(KcfGeometry, SnapFloorNeverRoundsUp) {
+    EXPECT_EQ(snapSmoothFloor(86), 81);   // 가까운 값이면 90
+    EXPECT_EQ(snapSmoothFloor(89), 81);
+    EXPECT_EQ(snapSmoothFloor(90), 90);   // 이미 2·3·5 곱이면 그대로
+    EXPECT_EQ(snapSmoothFloor(73), 72);
+    EXPECT_EQ(snapSmoothFloor(120), 96);  // 상한 초과 금지
+    EXPECT_EQ(snapSmoothFloor(0), 1);
+    for (int v = 1; v <= kMaxSide; ++v) {
+        int f = snapSmoothFloor(v);
+        EXPECT_LE(f, v);
+        EXPECT_TRUE(isSmooth(f));
+    }
+}
+// 상한(긴 변 96)에 걸린 큰 표적: 0.9배 축소분이 스냅 올림으로 되돌려지지 않아야 함
+TEST(KcfGeometry, SnapFloorKeepsShrinkAtCap) {
+    cv::Rect orig(200, 150, 200, 188);                 // 96/200 = 0.48 < 0.5 -> 상한 배율
+    float s = computeScale(orig.size(), false);
+    cv::Size kcfFrame(static_cast<int>(640 * s), static_cast<int>(480 * s));
+    cv::Rect nearest = toKcfBox(orig, s, kcfFrame, kMaxSide, kSearchBoxScale, false);
+    cv::Rect floored = toKcfBox(orig, s, kcfFrame, kMaxSide, kSearchBoxScale, true);
+    EXPECT_EQ(nearest.size(), cv::Size(90, 81));       // 86.4 -> 90 (올림), 81.2 -> 81
+    EXPECT_EQ(floored.size(), cv::Size(81, 81));       // 86.4 -> 81
+    EXPECT_NEAR(floored.x + floored.width / 2.0, nearest.x + nearest.width / 2.0, 1.0);
+}
 TEST(KcfGeometry, BoxScaleRoundTripKeepsOrigSize) {
     cv::Rect orig(300, 200, 130, 153);
     float s = computeScale(orig.size(), false);

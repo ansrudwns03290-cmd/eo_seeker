@@ -36,12 +36,24 @@ int snapSmooth(int v, int maxV) {
     return best;
 }
 
-cv::Rect toKcfBox(const cv::Rect& orig, float s, cv::Size kcfFrame, int maxSide, float boxScale) {
+int snapSmoothFloor(int v, int maxV) {
+    v = std::clamp(v, 1, maxV);
+    while (v > 1 && !isSmooth(v)) --v;
+    return v;
+}
+
+cv::Rect toKcfBox(const cv::Rect& orig, float s, cv::Size kcfFrame, int maxSide, float boxScale,
+                  bool snapFloor) {
     const float cx = (orig.x + orig.width / 2.0f) * s;
     const float cy = (orig.y + orig.height / 2.0f) * s;
 
-    int w = snapSmooth(static_cast<int>(std::lround(orig.width * s * boxScale)), maxSide);
-    int h = snapSmooth(static_cast<int>(std::lround(orig.height * s * boxScale)), maxSide);
+    const float fw = orig.width * s * boxScale;
+    const float fh = orig.height * s * boxScale;
+    // 내림 모드는 소수부를 버린 뒤(floor) 이하 최댓값, 기본 모드는 반올림 후 가장 가까운 값
+    int w = snapFloor ? snapSmoothFloor(static_cast<int>(std::floor(fw)), maxSide)
+                      : snapSmooth(static_cast<int>(std::lround(fw)), maxSide);
+    int h = snapFloor ? snapSmoothFloor(static_cast<int>(std::floor(fh)), maxSide)
+                      : snapSmooth(static_cast<int>(std::lround(fh)), maxSide);
     w = std::min(w, kcfFrame.width);
     h = std::min(h, kcfFrame.height);
 

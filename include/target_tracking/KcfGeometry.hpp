@@ -21,6 +21,9 @@ constexpr float kLargeScale = 0.5f;
 // 출력 bbox는 toOrigBox에서 원 ROI 크기로 고정되므로 좌표 출력에는 영향 없음. 1.0이면 기존 동작.
 // 12/10: 0.8은 move_v_fast track_ratio −0.26으로 강건성 탈락(재시작 직후 위치 어긋남 → 5프레임 검증 0점) → 0.9로 완화
 constexpr float kSearchBoxScale = 0.9f;
+// [EO-39 후보 3] 스냅을 '가장 가까운 값' 대신 '이하 최댓값'으로. 상한(96)에 걸린 bbox에서 0.9배 축소분이
+// 스냅 올림으로 되돌려지는 문제(96*0.9=86.4 -> 90) 방지. false면 기존 동작.
+constexpr bool  kSnapFloor = true;
 
 /**
  * @brief 배율 결정. s = min(정책 배율, maxSide / 원 ROI 긴 변)
@@ -34,12 +37,17 @@ float computeScale(cv::Size orig, bool smallMode, int maxSide = kMaxSide);
 int snapSmooth(int v, int maxV = kMaxSide);
 
 /**
+ * @brief v 이하에서 가장 큰 2·3·5의 곱 (1 이상, maxV 이하). [EO-39 후보 3]
+ */
+int snapSmoothFloor(int v, int maxV = kMaxSide);
+
+/**
  * @brief 원본 bbox -> KCF 입력 bbox. 축소/확대 -> 크기 스냅 -> 중심 고정 -> 프레임 안으로 이동.
  * 경계에서는 크기를 자르지 않고 위치만 옮긴다(스냅한 크기 유지).
  * @param kcfFrame 배율 적용 후 KCF에 들어가는 프레임 크기
  */
 cv::Rect toKcfBox(const cv::Rect& orig, float s, cv::Size kcfFrame, int maxSide = kMaxSide,
-                  float boxScale = 1.0f);
+                  float boxScale = 1.0f, bool snapFloor = false);
 
 /**
  * @brief KCF 출력 bbox -> 원본 bbox. 중심만 /s 후 반올림하고, 크기는 origSize로 고정.
