@@ -277,12 +277,17 @@ int main(int argc, char** argv) {
     if (metrics_csv.is_open()) {
         // [Metrics] track_ms 세부 구간(KCF 코어 / 업스케일 리사이즈 / NCC+ORB 검증 / 30프레임
         // 주기 재추출) 컬럼 추가. TRACK 상태가 아닌 프레임에서는 전부 0으로 채워진다.
-        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms\n";
+        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms,t_ms,sp_x,sp_y,est_x,est_y,pan_cmd,tilt_cmd\n";
         // [Metrics] (코드 리뷰 3·4번) 기존 컬럼 위치·의미는 그대로 두고 끝에 추가한다.
         //   fsm_state        : 이번 프레임 처리 "후" 상태 (기존 정의, 기존 결과와 비교용)
         //   exec_state       : 이번 프레임에서 실제로 "실행한" 처리의 상태 (switch 진입 시점)
         //                      예) REACQUIRE 검증 성공 프레임 = exec REACQUIRE / fsm TRACK
         //   read_interval_ms : 직전 프레임 read() 반환 시각과의 간격 (라이브 드롭 분석용)
+        // [Metrics] (코드 리뷰 7번) 폐루프 지표용 컬럼. 계단 응답(지연·오버슈트·정착 시간) 분석에 사용.
+        //   t_ms             : 세션 시작 후 read() 반환 시각 (ms, 계단 응답 시간축)
+        //   sp_x, sp_y       : 이번 프레임의 조준점 (기본 화면 중심, 계단 시험 시 이동)
+        //   est_x, est_y     : 제어기에 실제로 들어간 표적 위치 (estimated_pos)
+        //   pan_cmd, tilt_cmd: 이번 프레임에 서보로 보낸 명령각 (도)
         std::cout << "[Metrics] 프레임별 타이밍 CSV 저장 경로: " << metrics_csv_path.string() << std::endl;
     } else {
         std::cerr << "[Metrics] 타이밍 CSV 파일을 열 수 없습니다: " << metrics_csv_path.string() << std::endl;
@@ -308,6 +313,27 @@ int main(int argc, char** argv) {
     // 서로 다르면 제어기가 한계를 넘어 각도를 계속 누적(windup)해서, 표적이 반대로 움직일 때 반응이 늦어진다.
     control_command.setOutputLimits(servo_output.panMinAngle(), servo_output.panMaxAngle(),
                                     servo_output.tiltMinAngle(), servo_output.tiltMaxAngle());
+
+    // [시험] 임시 게인·계단 응답 시험 모드 (서보 오버슈트 분석, 지연·응답 실측용)
+    //   EO_SEEKER_KP=0.01     : Pan/Tilt P 게인 임시 변경 (재빌드 없이 시험, 기본 0.02)
+    //   EO_SEEKER_STEP_PX=60  : 세션 시작 STEP_AT_S초 후 조준점을 Pan 방향으로 +N px 이동 (기본 0 = 끔)
+    //   EO_SEEKER_STEP_AT_S=5 : 조준점 이동 시각(초, 기본 5)
+    // 표적을 손으로 옮기지 않고 조준점을 정해진 시각에 옮기므로 같은 조건을 반복 측정할 수 있다.
+    if (const char* kpEnv = std::getenv("EO_SEEKER_KP")) {
+        const double kp = std::atof(kpEnv);
+        if (kp > 0.0) {
+            control_command.setPGains(kp, kp);
+            std::cout << "[Control] EO_SEEKER_KP 적용: Kp = " << kp << std::endl;
+        }
+    }
+    double step_px   = 0.0;
+    double step_at_s = 5.0;
+    if (const char* e = std::getenv("EO_SEEKER_STEP_PX"))   step_px   = std::atof(e);
+    if (const char* e = std::getenv("EO_SEEKER_STEP_AT_S")) step_at_s = std::atof(e);
+    bool step_applied = false;
+    if (step_px != 0.0) {
+        std::cout << "[Step] 계단 응답 시험: " << step_at_s << "초 후 조준점 Pan +" << step_px << "px" << std::endl;
+    }
 
     // 2. 영상 소스 열기: 인자로 영상 경로가 주어지면 파일 재생, 없으면 라이브 카메라
     bool useFile = (argc > 1);
@@ -649,6 +675,14 @@ int main(int argc, char** argv) {
                     cv::Point2f re_center(tempBox.x + tempBox.width / 2.0f, tempBox.y + tempBox.height / 2.0f);
 
                     state_estimator.update(re_center); // 칼만 필터도 새 위치로 보정
+                    // TODO(②, 직접 작성): update 대신 initialize(re_center)로 재초기화 (코드 리뷰 8번)
+                    //   LOST·SEARCH 동안 예측만 하며 남은 낡은 속도·커진 공분산을 버리고 새로 시작해야 한다.
+                    //   결정할 것: 재초기화 시 속도 초기값(0?)과 공분산 초기값
+
+                    // (서보 오버슈트 ①) 이 프레임의 제어 입력을 새로 찾은 위치로 설정한다.
+                    // 이전에는 case 진입 시 넣은 predicted_pos(LOST·SEARCH 동안 등속으로 계속 밀려간 예측점)가
+                    // 그대로 제어기에 들어가, 재획득 직후 서보가 엉뚱한 방향으로 크게 움직였다.
+                    estimated_pos = re_center;
 
                     estimated_vel = state_estimator.getEstimatedVelocity(); // 보정된 속도 벡터 업데이트
                     // FSM 강제 복귀 처리용 플래그
@@ -697,6 +731,15 @@ int main(int argc, char** argv) {
 
         // 제어 명령 생성 모듈 구동
         // 칼만 필터가 산출한 정밀 최적 중심 위치와 현재 시스템 상태 문자열 주입
+        // [시험] 계단 응답: 정해진 시각에 조준점을 한 번 이동
+        const double t_ms = current_frame.read_time_ms - drop_ref_read_ms;
+        if (step_px != 0.0 && !step_applied && t_ms >= step_at_s * 1000.0) {
+            control_command.setSetpoint(control_command.setpointX() + step_px, control_command.setpointY());
+            step_applied = true;
+            std::cout << "[Step] t=" << t_ms / 1000.0 << "s 조준점 이동 → ("
+                      << control_command.setpointX() << ", " << control_command.setpointY()
+                      << "), 상태 " << fsm.getStateString() << std::endl;
+        }
         ServoCommand servo_cmd = control_command.calculateCommand(estimated_pos.x, estimated_pos.y, fsm.getStateString());
         auto t_after_control = std::chrono::steady_clock::now();
 
@@ -818,7 +861,10 @@ int main(int argc, char** argv) {
                         << csv_bbox.width << "," << csv_bbox.height << ","
                         << track_kcf_scale << "," << track_kcf_patch_w << "," << track_kcf_patch_h << ","
                         << csv_kcf_bbox.x << "," << csv_kcf_bbox.y << "," << conf << ","
-                        << exec_state << "," << read_interval_ms << "\n";
+                        << exec_state << "," << read_interval_ms << ","
+                        << t_ms << "," << control_command.setpointX() << "," << control_command.setpointY() << ","
+                        << estimated_pos.x << "," << estimated_pos.y << ","
+                        << servo_cmd.pan_cmd << "," << servo_cmd.tilt_cmd << "\n";
         }
 
         // [진단용] 이번 프레임의 "카메라 대기"를 제외한 나머지(전처리~표시~waitKey) 소요 시간 누적

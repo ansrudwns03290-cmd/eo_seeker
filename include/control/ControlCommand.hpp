@@ -34,6 +34,11 @@ public:
     void setDeadZone(double pixels);
     void setOutputLimits(double pan_min, double pan_max, double tilt_min, double tilt_max);
 
+    // 조준점(setpoint): 표적을 맞출 화면 위치. 기본은 화면 중심, 계단 응답 시험에서 이동시킨다.
+    void setSetpoint(double x, double y) { setpoint_x_ = x; setpoint_y_ = y; }
+    double setpointX() const { return setpoint_x_; }
+    double setpointY() const { return setpoint_y_; }
+
 private:
     // 제어 게인 파라미터
     double kp_x_;
@@ -53,8 +58,9 @@ private:
     double min_tilt_angle_;   // Tilt 가동 하한 (기본값: 30도)
 
     // 카메라 기준 해상도 정보
-    const double center_x_ = 320.0; // 640x480 해상도의 중심 [cite: 32]
-    const double center_y_ = 240.0;
+    // 조준점. 기본값은 640x480 해상도의 중심 [cite: 32]
+    double setpoint_x_ = 320.0;
+    double setpoint_y_ = 240.0;
 
     /**
      * @brief 값이 제한 범위를 벗어나지 않도록 클램핑하는 템플릿 함수

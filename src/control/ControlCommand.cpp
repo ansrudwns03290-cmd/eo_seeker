@@ -22,9 +22,9 @@ ServoCommand ControlCommand::calculateCommand(double target_x, double target_y, 
         return ServoCommand{current_pan_angle, current_tilt_angle};
     }
 
-    // 2. 화면 중심과 표적 예측 위치 사이의 오차 계산 [cite: 64]
-    double error_x = target_x - center_x_;
-    double error_y = target_y - center_y_;
+    // 2. 조준점(기본: 화면 중심)과 표적 예측 위치 사이의 오차 계산 [cite: 64]
+    double error_x = target_x - setpoint_x_;
+    double error_y = target_y - setpoint_y_;
 
     // 3. 데드존(Dead Zone) 적용 [cite: 65]
     // 오차 크기가 지정한 데드존(10픽셀) 이내이면 서보 모터의 떨림(Jitter)을 막기 위해 오차를 0으로 강제화 [cite: 65]
