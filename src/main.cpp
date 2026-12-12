@@ -416,7 +416,9 @@ int main(int argc, char** argv) {
     int   stat_reacquire_success = 0;
     int   stat_reacquire_fail    = 0;
     bool        search_logged = false;
-    constexpr int kSearchEveryN = 3;
+    // SEARCH 전체 화면 탐색 주기. 3 → 2로 재설정 (코드 리뷰 1번 후속):
+    // N=3에서 complex_01 track_ratio 0.42→0.19, 재획득 14→5회. 수정 전 재획득 14건은 육안 검증 결과 모두 실제 표적.
+    constexpr int kSearchEveryN = 2;
     int search_frame_counter = 0;
 
     std::string exit_reason   = "EOF";   
