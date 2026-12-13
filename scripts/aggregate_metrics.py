@@ -63,7 +63,8 @@ def main():
         cols = [c for c in TIME_COLS if c in df.columns]
         scopes = [("TRACK", df[df["fsm_state"] == "TRACK"]), ("ALL", df)]
         # 코드 리뷰 3번: exec_state(실제로 실행한 처리의 상태)가 있으면 TRACK_EXEC 범위를 추가로 집계.
-        # 기존 TRACK(처리 후 상태 기준) 정의는 그대로 둬서 과거 결과와 비교 가능. 판정 기준 전환은 별도 결정.
+        # NFR-01 공식 판정 기준은 TRACK_EXEC (2026-12-13 결정, dd551d7 기준 TRACK과 p95 차이 ≤ 0.02ms).
+        # 기존 TRACK(처리 후 상태 기준)도 계속 출력해 과거 결과와 비교 가능.
         if "exec_state" in df.columns:
             scopes.append(("TRACK_EXEC", df[df["exec_state"] == "TRACK"]))
         for scope, sub in scopes:
