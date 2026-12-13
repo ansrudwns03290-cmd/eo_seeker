@@ -48,3 +48,38 @@ TEST(ControlCommandTest, RateLimit) {
     ServoCommand free = noLimit.calculateCommand(420.0, 240.0, "TRACK");
     EXPECT_NEAR(free.pan_cmd, 91.0, 1e-9);  // 100px × 0.01
 }
+
+// [LOS 모드] 지향각 보상 좌표 기반 제어
+TEST(ControlCommandTest, LosMode) {
+    // k = 16 px/°, 이득 4/s, 시작 각도 90°
+    ControlCommand ctrl(0.01, 0.01, 0.0, 0.0);
+    ctrl.setPixelsPerDegree(16.0);
+    ctrl.setLosGain(4.0);
+
+    // 1. 표적이 조준점에 있으면(world = 조준점 + k·현재각) 움직이지 않음
+    ServoCommand still = ctrl.calculateCommandLos(320.0 + 16.0 * 90.0, 240.0 + 16.0 * 90.0, "TRACK", 0.05);
+    EXPECT_NEAR(still.pan_cmd, 90.0, 1e-9);
+    EXPECT_NEAR(still.tilt_cmd, 90.0, 1e-9);
+
+    // 2. 목표가 +10°(160px) → 한 프레임 이동 = 4 × 10 × 0.05 = 2°
+    ServoCommand step = ctrl.calculateCommandLos(480.0 + 16.0 * 90.0, 240.0 + 16.0 * 90.0, "TRACK", 0.05);
+    EXPECT_NEAR(step.pan_cmd, 92.0, 1e-9);
+
+    // 3. 같은 world 좌표를 계속 주면(정지 표적, 지연 보상된 측정) 목표 100°로 수렴하고 넘지 않음
+    ServoCommand last{0.0, 0.0};
+    for (int i = 0; i < 200; ++i) last = ctrl.calculateCommandLos(480.0 + 16.0 * 90.0, 240.0 + 16.0 * 90.0, "TRACK", 0.05);
+    EXPECT_LE(last.pan_cmd, 100.0 + 1e-9);
+    EXPECT_GT(last.pan_cmd, 100.0 - 10.0 / 16.0 - 1e-9);  // 데드존(10px = 0.625°) 안에서 멈춤
+
+    // 4. 속도 제한: 20°/s × 0.05s = 1°
+    ControlCommand lim(0.01, 0.01, 0.0, 0.0);
+    lim.setPixelsPerDegree(16.0);
+    lim.setLosGain(4.0);
+    lim.setRateLimit(20.0);
+    ServoCommand r = lim.calculateCommandLos(480.0 + 16.0 * 90.0, 240.0 + 16.0 * 90.0, "TRACK", 0.05);
+    EXPECT_NEAR(r.pan_cmd, 91.0, 1e-9);
+
+    // 5. LOST에서는 유지
+    ServoCommand held = lim.calculateCommandLos(0.0, 0.0, "LOST", 0.05);
+    EXPECT_NEAR(held.pan_cmd, 91.0, 1e-9);
+}

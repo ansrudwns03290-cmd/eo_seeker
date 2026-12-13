@@ -10,7 +10,6 @@ ControlCommand::ControlCommand(double p_gain_x, double p_gain_y, double d_gain_x
       min_tilt_angle_(30.0), max_tilt_angle_(150.0) {}
 
 ServoCommand ControlCommand::calculateCommand(double target_x, double target_y, const std::string& fsm_state, double dt_s) {
-    ServoCommand cmd{0.0, 0.0};
 
     // 1. TRACK 상태가 아니거나 표적 유실 상황인 경우 처리
     if (fsm_state != "TRACK" && fsm_state != "REACQUIRE") {
@@ -53,6 +52,54 @@ ServoCommand ControlCommand::calculateCommand(double target_x, double target_y, 
     prev_error_x_ = error_x;
     prev_error_y_ = error_y;
 
+    return finalizeAngles();
+}
+
+// [LOS 모드] 지향각 보상 좌표 기반 제어.
+// world_x = 화면 x + k·(촬영 시점 Pan) 이므로, 표적을 조준점에 놓는 Pan은 (world_x - setpoint_x) / k.
+// 이 목표각은 서보가 이미 움직인 만큼이 반영된 값이라, 지연 동안 같은 오차를 반복 보정하지 않는다.
+ServoCommand ControlCommand::calculateCommandLos(double world_x, double world_y, const std::string& fsm_state, double dt_s) {
+    // TRACK/REACQUIRE가 아니면 마지막 각도 유지 (기존 규칙과 동일)
+    if (fsm_state != "TRACK" && fsm_state != "REACQUIRE") {
+        prev_error_x_ = 0.0;
+        prev_error_y_ = 0.0;
+        return ServoCommand{current_pan_angle_, current_tilt_angle_};
+    }
+    if (px_per_deg_ <= 0.0 || dt_s <= 0.0) {
+        return ServoCommand{current_pan_angle_, current_tilt_angle_};
+    }
+
+    // 1. 목표 지향각 (도)
+    const double pan_des  = (world_x - setpoint_x_) / px_per_deg_;
+    const double tilt_des = (world_y - setpoint_y_) / px_per_deg_;
+    double e_pan  = pan_des  - current_pan_angle_;
+    double e_tilt = tilt_des - current_tilt_angle_;
+
+    // 2. 데드존: 기존과 같은 픽셀 기준(±dead_zone_px_)으로 판단
+    if (std::abs(e_pan)  * px_per_deg_ <= dead_zone_px_) e_pan  = 0.0;
+    if (std::abs(e_tilt) * px_per_deg_ <= dead_zone_px_) e_tilt = 0.0;
+
+    // 3. 1차 추종: 초당 (이득 × 각도 오차)만큼 이동, 한 프레임에 목표를 넘지 않게 제한
+    double d_pan  = los_gain_ * e_pan  * dt_s;
+    double d_tilt = los_gain_ * e_tilt * dt_s;
+    if (std::abs(d_pan)  > std::abs(e_pan))  d_pan  = e_pan;
+    if (std::abs(d_tilt) > std::abs(e_tilt)) d_tilt = e_tilt;
+
+    // 4. 회전 속도 제한 (모션 블러로 KCF가 놓치는 것 방지)
+    if (rate_limit_dps_ > 0.0) {
+        const double max_step = rate_limit_dps_ * dt_s;
+        d_pan  = clamp(d_pan,  -max_step, max_step);
+        d_tilt = clamp(d_tilt, -max_step, max_step);
+    }
+
+    current_pan_angle_  += d_pan;
+    current_tilt_angle_ += d_tilt;
+    return finalizeAngles();
+}
+
+// 가동 범위 클램프 + 한계 도달 로그 + 내부 각도 갱신 (두 제어 방식 공통)
+ServoCommand ControlCommand::finalizeAngles() {
+    ServoCommand cmd{0.0, 0.0};
     double raw_pan = current_pan_angle_;
     double raw_tilt = current_tilt_angle_;
 

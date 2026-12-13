@@ -40,6 +40,16 @@ public:
     void setRateLimit(double deg_per_s) { rate_limit_dps_ = deg_per_s; }
     double kpX() const { return kp_x_; }
 
+    /**
+     * @brief [LOS 모드] 지향각 보상 좌표로 제어 명령 계산
+     * @param world_x 화면 x + k·(촬영 시점 Pan 각도). 서보가 돌아도 정지 표적이면 변하지 않는 좌표
+     * @param world_y 화면 y + k·(촬영 시점 Tilt 각도)
+     * 목표각 = (world - 조준점) / k 를 구해 현재 명령각을 그쪽으로 1차 추종(이득 1/s)시킨다.
+     */
+    ServoCommand calculateCommandLos(double world_x, double world_y, const std::string& fsm_state, double dt_s);
+    void setPixelsPerDegree(double k) { px_per_deg_ = k; }
+    void setLosGain(double per_s) { los_gain_ = per_s; }
+
     // 조준점(setpoint): 표적을 맞출 화면 위치. 기본은 화면 중심, 계단 응답 시험에서 이동시킨다.
     void setSetpoint(double x, double y) { setpoint_x_ = x; setpoint_y_ = y; }
     double setpointX() const { return setpoint_x_; }
@@ -58,6 +68,10 @@ private:
     bool   prev_pan_limit_  = false;    // 한계 도달 로그를 상태 변화 시에만 출력하기 위한 이전 상태
     bool   prev_tilt_limit_ = false;
     double rate_limit_dps_  = 0.0;      // 회전 속도 제한 (°/s), 0 = 미적용
+    double px_per_deg_      = 16.0;     // [LOS 모드] 서보 1°당 화면 이동 px (개루프 실측 15.3~17.4)
+    double los_gain_        = 4.0;      // [LOS 모드] 목표각 추종 이득 (1/s), 시정수 0.25s
+
+    ServoCommand finalizeAngles();      // 가동 범위 클램프 + 한계 로그 + 내부 각도 갱신 (공통)
 
     // 이전 프레임 오차 (D 제어용)
     double prev_error_x_;
