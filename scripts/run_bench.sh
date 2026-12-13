@@ -75,7 +75,12 @@ echo "after: $(vcgencmd get_throttled 2>/dev/null || echo n/a)" >> "$OUT/env.txt
 python3 scripts/aggregate_metrics.py "$OUT/csv" --out "$OUT"
 python3 - "$OUT/runs.csv" <<'EOF' | tee "$OUT/p95_spread.txt"
 import sys, pandas as pd
-r = pd.read_csv(sys.argv[1]); r = r[r.scope == "TRACK"]
+r = pd.read_csv(sys.argv[1])
+# NFR-01 공식 집계 기준 = TRACK_EXEC (실제로 TRACK 처리를 실행한 프레임, 2026-12-13 결정).
+# exec_state가 없는 과거 CSV는 TRACK으로 대체 (dd551d7 기준 두 정의의 p95 차이 ≤ 0.02ms)
+scope = "TRACK_EXEC" if (r.scope == "TRACK_EXEC").any() else "TRACK"
+r = r[r.scope == scope]
+print(f"[TRACK p95 반복 편차, scope={scope}]")
 g = r.groupby("video")["total_ms_p95"].agg(["mean", "std", "min", "max"])
 g["cv_pct"] = 100 * g["std"] / g["mean"]
 print(g.round(2).to_string())

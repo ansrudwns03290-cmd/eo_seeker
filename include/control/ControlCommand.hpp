@@ -24,9 +24,10 @@ public:
      * @param target_x 표적의 X 좌표 (Kalman 예측치 또는 Tracker 중심)
      * @param target_y 표적의 Y 좌표 (Kalman 예측치 또는 Tracker 중심)
      * @param fsm_state 현재 시스템의 FSM 상태명 ("TRACK", "LOST" 등)
+     * @param dt_s 직전 프레임과의 시간 간격(초). 회전 속도 제한에 사용. 0 이하이면 속도 제한 미적용
      * @return ServoCommand 계산된 제어 명령 구조체
      */
-    ServoCommand calculateCommand(double target_x, double target_y, const std::string& fsm_state);
+    ServoCommand calculateCommand(double target_x, double target_y, const std::string& fsm_state, double dt_s = 0.0);
 
     // --- 게인 및 파라미터 제어 인터페이스 ---
     void setPGains(double p_x, double p_y);
@@ -34,12 +35,29 @@ public:
     void setDeadZone(double pixels);
     void setOutputLimits(double pan_min, double pan_max, double tilt_min, double tilt_max);
 
+    // 회전 속도 제한(°/s). 한 프레임 각도 변화량을 rate × dt 이내로 제한한다. 0이면 미적용.
+    // 목적: 빠른 회전으로 생기는 모션 블러 때문에 KCF가 표적을 놓치는 것을 막는다 (오버슈트 근본 해결은 아님).
+    void setRateLimit(double deg_per_s) { rate_limit_dps_ = deg_per_s; }
+    double kpX() const { return kp_x_; }
+
+    // 조준점(setpoint): 표적을 맞출 화면 위치. 기본은 화면 중심, 계단 응답 시험에서 이동시킨다.
+    void setSetpoint(double x, double y) { setpoint_x_ = x; setpoint_y_ = y; }
+    double setpointX() const { return setpoint_x_; }
+    double setpointY() const { return setpoint_y_; }
+
 private:
     // 제어 게인 파라미터
     double kp_x_;
     double kp_y_;
     double kd_x_;
     double kd_y_;
+
+    // 현재 명령 각도 (이전에는 함수 안 static이라 객체끼리 공유되고 테스트 간 상태가 남았음 → 멤버로 이동)
+    double current_pan_angle_  = 90.0;  // 초기 Pan 각도 (중립 위치)
+    double current_tilt_angle_ = 90.0;  // 초기 Tilt 각도 (중립 위치)
+    bool   prev_pan_limit_  = false;    // 한계 도달 로그를 상태 변화 시에만 출력하기 위한 이전 상태
+    bool   prev_tilt_limit_ = false;
+    double rate_limit_dps_  = 0.0;      // 회전 속도 제한 (°/s), 0 = 미적용
 
     // 이전 프레임 오차 (D 제어용)
     double prev_error_x_;
@@ -53,8 +71,9 @@ private:
     double min_tilt_angle_;   // Tilt 가동 하한 (기본값: 30도)
 
     // 카메라 기준 해상도 정보
-    const double center_x_ = 320.0; // 640x480 해상도의 중심 [cite: 32]
-    const double center_y_ = 240.0;
+    // 조준점. 기본값은 640x480 해상도의 중심 [cite: 32]
+    double setpoint_x_ = 320.0;
+    double setpoint_y_ = 240.0;
 
     /**
      * @brief 값이 제한 범위를 벗어나지 않도록 클램핑하는 템플릿 함수
