@@ -278,7 +278,7 @@ int main(int argc, char** argv) {
     if (metrics_csv.is_open()) {
         // [Metrics] track_ms 세부 구간(KCF 코어 / 업스케일 리사이즈 / NCC+ORB 검증 / 30프레임
         // 주기 재추출) 컬럼 추가. TRACK 상태가 아닌 프레임에서는 전부 0으로 채워진다.
-        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms,t_ms,sp_x,sp_y,est_x,est_y,pan_cmd,tilt_cmd,kp,cap_pan,cap_tilt,ctrl_mode\n";
+        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms,t_ms,sp_x,sp_y,est_x,est_y,pan_cmd,tilt_cmd,kp,cap_pan,cap_tilt,ctrl_mode,raw_ncc,cand_x,cand_y,cand_w,cand_h\n";
         // [Metrics] (코드 리뷰 3·4번) 기존 컬럼 위치·의미는 그대로 두고 끝에 추가한다.
         //   fsm_state        : 이번 프레임 처리 "후" 상태 (기존 정의, 기존 결과와 비교용)
         //   exec_state       : 이번 프레임에서 실제로 "실행한" 처리의 상태 (switch 진입 시점)
@@ -292,6 +292,9 @@ int main(int argc, char** argv) {
         //   kp               : 이번 실행의 P 게인 (실행 조건 추적용)
         //   cap_pan, cap_tilt: 이 프레임 촬영 시점의 지향각 추정 (명령 이력 기준, LOS 모드 분석용)
         //   ctrl_mode        : los / legacy
+        // [Metrics] 재획득 기준값 분석용 컬럼. REACQUIRE 검증을 실행한 프레임에만 값, 그 외 -1.
+        //   raw_ncc          : 후보의 재매핑 전 원시 NCC (현재 판정 0.60 ≈ 원시 0.39)
+        //   cand_x..cand_h   : 검증한 후보 박스 (탈락한 후보도 GT와 비교해 진짜/가짜를 가르기 위해 기록)
         std::cout << "[Metrics] 프레임별 타이밍 CSV 저장 경로: " << metrics_csv_path.string() << std::endl;
     } else {
         std::cerr << "[Metrics] 타이밍 CSV 파일을 열 수 없습니다: " << metrics_csv_path.string() << std::endl;
@@ -602,6 +605,9 @@ int main(int argc, char** argv) {
         // [Metrics] KCF가 확정한 표적 박스. TRACK에서 추적이 채택된 프레임만 채우고, 그 외는 -1.
         cv::Rect csv_bbox(-1, -1, -1, -1);
         cv::Rect csv_kcf_bbox(-1, -1, -1, -1); // 채택 여부와 무관한 KCF 원출력 (TRACK에서 success일 때)
+        // [Metrics] REACQUIRE 검증 후보의 원시 NCC와 박스. 검증을 실행한 프레임만 채우고, 그 외는 -1.
+        float csv_raw_ncc = -1.0f;
+        cv::Rect csv_cand_box(-1, -1, -1, -1);
 
         // [Metrics] track_ms 세부 구간. TRACK 케이스에서만 채워지고, 그 외 상태(LOST/REACQUIRE)의
         // 프레임에서는 0으로 CSV에 남는다 (해당 없음을 의미).
@@ -733,7 +739,9 @@ int main(int argc, char** argv) {
 
                 float v_score = tracker.verifyCandidate(candidateROI, acq_manager.getTargetDescriptors(),
                                                         acq_manager.getTargetTemplate()); // 후보 검증 수행 (KCF 기반)
-                std::cout << "DEBUG: 후보 검증 점수 = " << v_score << std::endl;
+                csv_raw_ncc = tracker.getLastRawNcc(); // verifyCandidate 직후에 읽어야 이 후보의 값이다
+                csv_cand_box = tempBox;
+                std::cout << "DEBUG: 후보 검증 점수 = " << v_score << " (원시 NCC " << csv_raw_ncc << ")" << std::endl;
 
                 if (v_score >= 0.60f) {
                     stat_reacquire_success++;
@@ -966,7 +974,9 @@ int main(int argc, char** argv) {
                         << estimated_pos.x << "," << estimated_pos.y << ","
                         << servo_cmd.pan_cmd << "," << servo_cmd.tilt_cmd << ","
                         << control_command.kpX() << ","
-                        << cap.pan_cmd << "," << cap.tilt_cmd << "," << (los_mode ? "los" : "legacy") << "\n";
+                        << cap.pan_cmd << "," << cap.tilt_cmd << "," << (los_mode ? "los" : "legacy") << ","
+                        << csv_raw_ncc << "," << csv_cand_box.x << "," << csv_cand_box.y << ","
+                        << csv_cand_box.width << "," << csv_cand_box.height << "\n";
         }
 
         // [진단용] 이번 프레임의 "카메라 대기"를 제외한 나머지(전처리~표시~waitKey) 소요 시간 누적
