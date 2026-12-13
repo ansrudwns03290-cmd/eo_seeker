@@ -28,3 +28,23 @@ TEST(ControlCommandTest, SequentialBehavior) {
     }
     EXPECT_NEAR(clamped.pan_cmd, 180.0, 1e-6);
 }
+
+// 회전 속도 제한: 한 프레임 변화량이 rate × dt를 넘지 않아야 하고, 제한보다 작은 변화는 그대로 통과해야 함
+TEST(ControlCommandTest, RateLimit) {
+    ControlCommand ctrl(0.01, 0.01, 0.0, 0.0);
+    ctrl.setRateLimit(20.0);  // 20°/s
+
+    // 큰 오차: P 출력은 수십 도지만 20°/s × 0.05s = 1.0°로 제한
+    ServoCommand big = ctrl.calculateCommand(10000.0, 240.0, "TRACK", 0.05);
+    EXPECT_NEAR(big.pan_cmd, 91.0, 1e-9);
+
+    // 작은 오차: 80px × 0.01 = 0.8° < 1.0° → 제한 없이 그대로
+    ServoCommand small = ctrl.calculateCommand(400.0, 240.0, "TRACK", 0.05);
+    EXPECT_NEAR(small.pan_cmd, 91.8, 1e-9);
+
+    // dt를 주지 않으면(기본 0) 제한 미적용 → 기존 동작과 동일
+    ControlCommand noLimit(0.01, 0.01, 0.0, 0.0);
+    noLimit.setRateLimit(20.0);
+    ServoCommand free = noLimit.calculateCommand(420.0, 240.0, "TRACK");
+    EXPECT_NEAR(free.pan_cmd, 91.0, 1e-9);  // 100px × 0.01
+}

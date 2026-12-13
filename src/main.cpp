@@ -277,7 +277,7 @@ int main(int argc, char** argv) {
     if (metrics_csv.is_open()) {
         // [Metrics] track_ms 세부 구간(KCF 코어 / 업스케일 리사이즈 / NCC+ORB 검증 / 30프레임
         // 주기 재추출) 컬럼 추가. TRACK 상태가 아닌 프레임에서는 전부 0으로 채워진다.
-        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms,t_ms,sp_x,sp_y,est_x,est_y,pan_cmd,tilt_cmd\n";
+        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms,t_ms,sp_x,sp_y,est_x,est_y,pan_cmd,tilt_cmd,kp\n";
         // [Metrics] (코드 리뷰 3·4번) 기존 컬럼 위치·의미는 그대로 두고 끝에 추가한다.
         //   fsm_state        : 이번 프레임 처리 "후" 상태 (기존 정의, 기존 결과와 비교용)
         //   exec_state       : 이번 프레임에서 실제로 "실행한" 처리의 상태 (switch 진입 시점)
@@ -288,6 +288,7 @@ int main(int argc, char** argv) {
         //   sp_x, sp_y       : 이번 프레임의 조준점 (기본 화면 중심, 계단 시험 시 이동)
         //   est_x, est_y     : 제어기에 실제로 들어간 표적 위치 (estimated_pos)
         //   pan_cmd, tilt_cmd: 이번 프레임에 서보로 보낸 명령각 (도)
+        //   kp               : 이번 실행의 P 게인 (실행 조건 추적용)
         std::cout << "[Metrics] 프레임별 타이밍 CSV 저장 경로: " << metrics_csv_path.string() << std::endl;
     } else {
         std::cerr << "[Metrics] 타이밍 CSV 파일을 열 수 없습니다: " << metrics_csv_path.string() << std::endl;
@@ -307,7 +308,9 @@ int main(int argc, char** argv) {
     Tracker tracker;
     StateEstimator state_estimator;
     FsmModule fsm;
-    ControlCommand control_command(0.02, 0.02, 0.002, 0.002);
+    // Kp 0.02 → 0.01 (2026-12-13 계단 응답 시험: 0.005 느림·오버슈트 12%, 0.01 수렴, 0.02 발산·LOST).
+    // 프레임당 단위 임시값. 지연 보상 구조(C단계)에서 실측 지연 기반으로 다시 설계한다.
+    ControlCommand control_command(0.01, 0.01, 0.002, 0.002);
     ServoOutput servo_output;  // 기본값: 팬/틸트 캘리브레이션된 AxisConfig (hardware_output/ServoOutput.hpp)
     // 제어기 출력 한계를 서보의 실제 가동 범위(tick 한계에서 역산한 각도)와 일치시킨다.
     // 서로 다르면 제어기가 한계를 넘어 각도를 계속 누적(windup)해서, 표적이 반대로 움직일 때 반응이 늦어진다.
@@ -331,7 +334,26 @@ int main(int argc, char** argv) {
     if (const char* e = std::getenv("EO_SEEKER_STEP_PX"))   step_px   = std::atof(e);
     if (const char* e = std::getenv("EO_SEEKER_STEP_AT_S")) step_at_s = std::atof(e);
     bool step_applied = false;
-    if (step_px != 0.0) {
+
+    // 회전 속도 제한 (기본 20°/s). 빠른 회전 → 모션 블러 → KCF 실패를 막기 위한 것 (오버슈트 근본 해결은 지연 보상).
+    //   EO_SEEKER_RATE_DPS=30 : 제한값 변경 (0 = 미적용)
+    double rate_dps = 20.0;
+    if (const char* e = std::getenv("EO_SEEKER_RATE_DPS")) rate_dps = std::atof(e);
+    control_command.setRateLimit(rate_dps);
+    std::cout << "[Control] Kp = " << control_command.kpX() << ", 회전 속도 제한 = " << rate_dps << "°/s" << std::endl;
+
+    // [시험] 개루프 계단 (지연·px/° 측정): STEP_AT_S초에 제어를 멈추고 Pan을 +N°로 한 번 명령한 뒤 유지.
+    //   EO_SEEKER_OPENLOOP_DEG=3 : Pan +3° (설정하면 조준점 계단 STEP_PX는 무시)
+    // 명령 시각 → 화면 속 표적이 움직이기 시작한 시각 = 순수 지연, 최종 이동 px ÷ N° = px/°
+    double openloop_deg = 0.0;
+    if (const char* e = std::getenv("EO_SEEKER_OPENLOOP_DEG")) openloop_deg = std::atof(e);
+    bool         openloop_active = false;
+    ServoCommand openloop_cmd{90.0, 90.0};
+    ServoCommand last_cmd{90.0, 90.0};
+    if (openloop_deg != 0.0) {
+        step_px = 0.0;
+        std::cout << "[OpenLoop] 개루프 계단 시험: " << step_at_s << "초 후 Pan +" << openloop_deg << "° 고정" << std::endl;
+    } else if (step_px != 0.0) {
         std::cout << "[Step] 계단 응답 시험: " << step_at_s << "초 후 조준점 Pan +" << step_px << "px" << std::endl;
     }
 
@@ -740,7 +762,20 @@ int main(int argc, char** argv) {
                       << control_command.setpointX() << ", " << control_command.setpointY()
                       << "), 상태 " << fsm.getStateString() << std::endl;
         }
-        ServoCommand servo_cmd = control_command.calculateCommand(estimated_pos.x, estimated_pos.y, fsm.getStateString());
+        ServoCommand servo_cmd{};
+        if (openloop_deg != 0.0 && t_ms >= step_at_s * 1000.0) {
+            // [시험] 개루프: 제어기를 거치지 않고 고정 명령 유지
+            if (!openloop_active) {
+                openloop_cmd    = ServoCommand{last_cmd.pan_cmd + openloop_deg, last_cmd.tilt_cmd};
+                openloop_active = true;
+                std::cout << "[OpenLoop] t=" << t_ms / 1000.0 << "s Pan " << last_cmd.pan_cmd
+                          << "° → " << openloop_cmd.pan_cmd << "°, 상태 " << fsm.getStateString() << std::endl;
+            }
+            servo_cmd = openloop_cmd;
+        } else {
+            servo_cmd = control_command.calculateCommand(estimated_pos.x, estimated_pos.y, fsm.getStateString(), dt);
+        }
+        last_cmd = servo_cmd;
         auto t_after_control = std::chrono::steady_clock::now();
 
         servo_output.sendCommand(servo_cmd);
@@ -864,7 +899,8 @@ int main(int argc, char** argv) {
                         << exec_state << "," << read_interval_ms << ","
                         << t_ms << "," << control_command.setpointX() << "," << control_command.setpointY() << ","
                         << estimated_pos.x << "," << estimated_pos.y << ","
-                        << servo_cmd.pan_cmd << "," << servo_cmd.tilt_cmd << "\n";
+                        << servo_cmd.pan_cmd << "," << servo_cmd.tilt_cmd << ","
+                        << control_command.kpX() << "\n";
         }
 
         // [진단용] 이번 프레임의 "카메라 대기"를 제외한 나머지(전처리~표시~waitKey) 소요 시간 누적
