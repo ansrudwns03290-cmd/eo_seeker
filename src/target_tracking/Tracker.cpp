@@ -422,6 +422,7 @@ float Tracker::calculateNCCConfidence(const cv::Mat& currentROI, const cv::Mat& 
     cv::minMaxLoc(res, &minVal, &maxVal);
 
     float rawNcc = static_cast<float>(maxVal);
+    m_lastRawNcc = rawNcc; // 재매핑 전 값 보관 (재획득 기준값 분석용, 판정에는 쓰지 않음)
 
     // ★ [핵심 보정 알고리즘] ★
     // rawNcc가 0.45 이상이면 거의 완벽히 잡은 상태이므로 0.9 ~ 1.0으로 매핑하고,
@@ -504,6 +505,7 @@ Tracker::TrackingResult Tracker::reinitTracker(const cv::Mat& frame, const cv::R
 }
 
 float Tracker::verifyCandidate(const cv::Mat& currentROI, const cv::Mat& refDescriptors, const cv::Mat& refTemplate) {
+    m_lastRawNcc = -1.0f; // 이 후보에서 NCC를 계산하지 못하면 -1로 남는다
     if (currentROI.empty()) return 0.0f;
 
     // 소형 표적 대응을 위한 2배 업스케일링 유지

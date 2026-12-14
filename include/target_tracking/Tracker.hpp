@@ -54,6 +54,9 @@ public:
     TrackingResult update(const cv::Mat& frame, const cv::Mat& refTemplate, const cv::Mat& refDescriptors);
 
     float getConfidence() const { return m_confidence; }
+    // 직전 calculateNCCConfidence의 재매핑 전 원시 NCC (TM_CCOEFF_NORMED 최댓값).
+    // verifyCandidate 진입 시 -1로 초기화되므로, 호출 직후 읽으면 그 후보의 값이다. 미계산이면 -1.
+    float getLastRawNcc() const { return m_lastRawNcc; }
 
     void setVerificationMode(bool useFeature) { m_useFeaturMode = useFeature; }
 
@@ -86,6 +89,7 @@ private:
     // KCF 엔진을 resize=false로 만들고 원본 bbox로 시동한다 (init/reinit 공통).
     void startKcf(const cv::Mat& frame, const cv::Rect& origBox, bool smallMode);
     float m_confidence;
+    float m_lastRawNcc = -1.0f; // 재획득 기준값 분석용 (getLastRawNcc 참고)
     bool m_isInitialized;
     bool m_useFeaturMode = false; // 특징점 매칭 모드 사용 여부
 

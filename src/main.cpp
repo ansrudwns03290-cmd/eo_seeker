@@ -12,6 +12,7 @@
 #include <array>
 #include <algorithm>
 #include <csignal>
+#include <deque>
 
 #include "input/VideoInput.hpp"
 #include "common/Frame.hpp"
@@ -277,7 +278,7 @@ int main(int argc, char** argv) {
     if (metrics_csv.is_open()) {
         // [Metrics] track_ms 세부 구간(KCF 코어 / 업스케일 리사이즈 / NCC+ORB 검증 / 30프레임
         // 주기 재추출) 컬럼 추가. TRACK 상태가 아닌 프레임에서는 전부 0으로 채워진다.
-        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms,t_ms,sp_x,sp_y,est_x,est_y,pan_cmd,tilt_cmd,kp\n";
+        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms,t_ms,sp_x,sp_y,est_x,est_y,pan_cmd,tilt_cmd,kp,cap_pan,cap_tilt,ctrl_mode,raw_ncc,cand_x,cand_y,cand_w,cand_h\n";
         // [Metrics] (코드 리뷰 3·4번) 기존 컬럼 위치·의미는 그대로 두고 끝에 추가한다.
         //   fsm_state        : 이번 프레임 처리 "후" 상태 (기존 정의, 기존 결과와 비교용)
         //   exec_state       : 이번 프레임에서 실제로 "실행한" 처리의 상태 (switch 진입 시점)
@@ -289,6 +290,11 @@ int main(int argc, char** argv) {
         //   est_x, est_y     : 제어기에 실제로 들어간 표적 위치 (estimated_pos)
         //   pan_cmd, tilt_cmd: 이번 프레임에 서보로 보낸 명령각 (도)
         //   kp               : 이번 실행의 P 게인 (실행 조건 추적용)
+        //   cap_pan, cap_tilt: 이 프레임 촬영 시점의 지향각 추정 (명령 이력 기준, LOS 모드 분석용)
+        //   ctrl_mode        : los / legacy
+        // [Metrics] 재획득 기준값 분석용 컬럼. REACQUIRE 검증을 실행한 프레임에만 값, 그 외 -1.
+        //   raw_ncc          : 후보의 재매핑 전 원시 NCC (현재 판정 0.60 ≈ 원시 0.39)
+        //   cand_x..cand_h   : 검증한 후보 박스 (탈락한 후보도 GT와 비교해 진짜/가짜를 가르기 위해 기록)
         std::cout << "[Metrics] 프레임별 타이밍 CSV 저장 경로: " << metrics_csv_path.string() << std::endl;
     } else {
         std::cerr << "[Metrics] 타이밍 CSV 파일을 열 수 없습니다: " << metrics_csv_path.string() << std::endl;
@@ -359,6 +365,53 @@ int main(int argc, char** argv) {
 
     // 2. 영상 소스 열기: 인자로 영상 경로가 주어지면 파일 재생, 없으면 라이브 카메라
     bool useFile = (argc > 1);
+
+    // [LOS 모드] 서보 자기 회전 보상 + 지연 보상 (라이브 카메라 전용)
+    //   화면 좌표 x를 "지향각 보상 좌표" world_x = x + k·(촬영 시점 Pan)로 바꿔 Kalman·제어에 사용한다.
+    //   서보가 돌아도 정지 표적의 world 좌표는 변하지 않으므로 ① Kalman이 서보 회전을 표적 속도로 착각하지 않고
+    //   ② 촬영 시점 각도를 쓰므로 지연 동안 같은 오차를 반복 보정하지 않는다.
+    //   부호: Pan +1° → 화면 표적 x가 약 k px 감소 (개루프 실측: +3° → −46~−52px). Tilt도 같은 부호로 가정.
+    //   근사: 작은 각도 선형 근사(x ≈ k·θ). #12 캘리브레이션 후 atan(px/f)로 교체 가능.
+    //   EO_SEEKER_CTRL=legacy     : 기존 픽셀 증분 제어 (A/B 비교용)
+    //   EO_SEEKER_PX_PER_DEG=16   : 서보 1°당 화면 이동 px (개루프 실측 15.3~17.4)
+    //   EO_SEEKER_DELAY_MS=110    : 명령 → 화면 반영 지연 (개루프 실측 99~136ms)
+    //   EO_SEEKER_LOS_GAIN=4      : 목표각 추종 이득 (1/s)
+    // 파일 재생 모드는 카메라가 실제로 돌지 않으므로 보상하지 않는다(k=0) → 녹화 영상 벤치 결과는 기존과 동일.
+    bool   los_mode     = !useFile;
+    double px_per_deg   = 16.0;
+    double los_delay_ms = 110.0;
+    double los_gain     = 4.0;
+    if (const char* e = std::getenv("EO_SEEKER_CTRL"))         if (std::string(e) == "legacy") los_mode = false;
+    if (const char* e = std::getenv("EO_SEEKER_PX_PER_DEG"))   px_per_deg   = std::atof(e);
+    if (const char* e = std::getenv("EO_SEEKER_DELAY_MS"))     los_delay_ms = std::atof(e);
+    if (const char* e = std::getenv("EO_SEEKER_LOS_GAIN"))     los_gain     = std::atof(e);
+    const double k_comp = los_mode ? px_per_deg : 0.0;   // 좌표 보상 계수 (legacy·파일 모드는 0 = 보상 없음)
+    control_command.setPixelsPerDegree(px_per_deg);
+    control_command.setLosGain(los_gain);
+    std::cout << "[Control] 모드: " << (los_mode ? "LOS (지향각 보상 + 지연 보상)" : "legacy (픽셀 증분)")
+              << (los_mode ? ", px/° = " + std::to_string(px_per_deg) + ", 지연 = " + std::to_string(los_delay_ms)
+                             + "ms, 이득 = " + std::to_string(los_gain) + "/s" : std::string())
+              << std::endl;
+
+    // 서보 명령 이력: 프레임 촬영 시점의 지향각을 찾기 위해 (시각 ms, Pan, Tilt)를 보관
+    struct CmdStamp { double t_ms; double pan; double tilt; };
+    std::deque<CmdStamp> cmd_hist;
+    auto nowMs = []() {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+    // 시각 t_ms에 서보로 나가 있던 명령 (그보다 오래된 기록이 없으면 시작 시 중립 90°)
+    auto angleAt = [&](double t_ms) -> ServoCommand {
+        for (auto it = cmd_hist.rbegin(); it != cmd_hist.rend(); ++it) {
+            if (it->t_ms <= t_ms) return ServoCommand{it->pan, it->tilt};
+        }
+        return ServoCommand{90.0, 90.0};
+    };
+    auto toWorld = [&](const cv::Point2f& p, const ServoCommand& cap) {
+        return cv::Point2f(p.x + static_cast<float>(k_comp * cap.pan_cmd), p.y + static_cast<float>(k_comp * cap.tilt_cmd));
+    };
+    auto toImage = [&](const cv::Point2f& w, const ServoCommand& cap) {
+        return cv::Point2f(w.x - static_cast<float>(k_comp * cap.pan_cmd), w.y - static_cast<float>(k_comp * cap.tilt_cmd));
+    };
     bool opened  = useFile ? video_input.openFile(argv[1]) : video_input.open(0);
 
     if (!opened) {
@@ -441,7 +494,8 @@ int main(int argc, char** argv) {
 
             /*칼만 필터 초기화*/
             cv::Point2f kcf_center(target_box.x + target_box.width / 2.0f, target_box.y + target_box.height / 2.0f);
-            state_estimator.initialize(kcf_center); // 칼만 필터 초기화
+            // 칼만 필터 초기화 (LOS 모드: 지향각 보상 좌표, 시작 시 서보는 중립 90°)
+            state_estimator.initialize(toWorld(kcf_center, angleAt(current_frame.read_time_ms - los_delay_ms)));
 
             fsm.setTargetBox(target_box);
             fsm.forceSetState(FSMState::TRACK); // 초기 상태 설정
@@ -515,8 +569,11 @@ int main(int argc, char** argv) {
 
         if (dt <= 0.0) dt = 0.033; // 프레임 간격이 비정상적으로 짧거나 없는 경우 기본값(30fps) 사용
 
-        // 칼만 필터 예측 단계 선행 (매 프레임 무조건 먼저 수행)
-        cv::Point2f predicted_pos = state_estimator.predict(dt);
+        // 이 프레임을 촬영할 때의 지향각 (명령 이력에서 지연만큼 이전 값). legacy·파일 모드에서는 k_comp = 0이라 영향 없음
+        const ServoCommand cap = angleAt(current_frame.read_time_ms - los_delay_ms);
+
+        // 칼만 필터 예측 단계 선행 (매 프레임 무조건 먼저 수행). 내부 상태는 world 좌표 → 화면 좌표로 변환해 사용
+        cv::Point2f predicted_pos = toImage(state_estimator.predict(dt), cap);
 
         bool isFound = false;
         float conf = 0.0f;
@@ -548,6 +605,9 @@ int main(int argc, char** argv) {
         // [Metrics] KCF가 확정한 표적 박스. TRACK에서 추적이 채택된 프레임만 채우고, 그 외는 -1.
         cv::Rect csv_bbox(-1, -1, -1, -1);
         cv::Rect csv_kcf_bbox(-1, -1, -1, -1); // 채택 여부와 무관한 KCF 원출력 (TRACK에서 success일 때)
+        // [Metrics] REACQUIRE 검증 후보의 원시 NCC와 박스. 검증을 실행한 프레임만 채우고, 그 외는 -1.
+        float csv_raw_ncc = -1.0f;
+        cv::Rect csv_cand_box(-1, -1, -1, -1);
 
         // [Metrics] track_ms 세부 구간. TRACK 케이스에서만 채워지고, 그 외 상태(LOST/REACQUIRE)의
         // 프레임에서는 0으로 CSV에 남는다 (해당 없음을 의미).
@@ -607,7 +667,7 @@ int main(int argc, char** argv) {
                     cv::Point2f kcf_center(res.bbox.x + res.bbox.width / 2.0f,
                                            res.bbox.y + res.bbox.height / 2.0f);
 
-                    cv::Point2f kalman_corrected_pos = state_estimator.update(kcf_center);
+                    cv::Point2f kalman_corrected_pos = toImage(state_estimator.update(toWorld(kcf_center, cap)), cap);
                     // [검증용] 플래그가 켜져 있으면 칼만 보정값 대신 KCF 원시 좌표를 그대로 사용.
                     // state_estimator.update()는 그대로 호출해 내부 속도 추정 등은 계속 정상 갱신됨.
                     estimated_pos = DEBUG_USE_RAW_KCF_POS ? kcf_center : kalman_corrected_pos;
@@ -679,7 +739,9 @@ int main(int argc, char** argv) {
 
                 float v_score = tracker.verifyCandidate(candidateROI, acq_manager.getTargetDescriptors(),
                                                         acq_manager.getTargetTemplate()); // 후보 검증 수행 (KCF 기반)
-                std::cout << "DEBUG: 후보 검증 점수 = " << v_score << std::endl;
+                csv_raw_ncc = tracker.getLastRawNcc(); // verifyCandidate 직후에 읽어야 이 후보의 값이다
+                csv_cand_box = tempBox;
+                std::cout << "DEBUG: 후보 검증 점수 = " << v_score << " (원시 NCC " << csv_raw_ncc << ")" << std::endl;
 
                 if (v_score >= 0.60f) {
                     stat_reacquire_success++;
@@ -696,10 +758,11 @@ int main(int argc, char** argv) {
                     tracker.init(processed_img, tempBox, acq_manager.getTargetTemplate(), acq_manager.getTargetDescriptors());
                     cv::Point2f re_center(tempBox.x + tempBox.width / 2.0f, tempBox.y + tempBox.height / 2.0f);
 
-                    state_estimator.update(re_center); // 칼만 필터도 새 위치로 보정
-                    // TODO(②, 직접 작성): update 대신 initialize(re_center)로 재초기화 (코드 리뷰 8번)
-                    //   LOST·SEARCH 동안 예측만 하며 남은 낡은 속도·커진 공분산을 버리고 새로 시작해야 한다.
-                    //   결정할 것: 재초기화 시 속도 초기값(0?)과 공분산 초기값
+                    // (코드 리뷰 8번) update가 아니라 initialize로 재초기화한다.
+                    // LOST·SEARCH 동안 예측만 하며 남은 낡은 속도와 커진 공분산을 버리고, 새 위치·속도 0·P=I로 다시 시작.
+                    // 속도 0인 이유: 놓치기 전 속도는 이미 끊긴 추적 구간의 값이고, (legacy 모드에서는) 서보 자기 회전이
+                    // 섞인 값이라 재획득 직후 예측을 엉뚱한 방향으로 끌고 간다.
+                    state_estimator.initialize(toWorld(re_center, cap));
 
                     // (서보 오버슈트 ①) 이 프레임의 제어 입력을 새로 찾은 위치로 설정한다.
                     // 이전에는 case 진입 시 넣은 predicted_pos(LOST·SEARCH 동안 등속으로 계속 밀려간 예측점)가
@@ -772,10 +835,20 @@ int main(int argc, char** argv) {
                           << "° → " << openloop_cmd.pan_cmd << "°, 상태 " << fsm.getStateString() << std::endl;
             }
             servo_cmd = openloop_cmd;
+        } else if (los_mode) {
+            // 제어 입력도 world 좌표: 추정 위치(화면) + k·촬영 시점 각도
+            const cv::Point2f world_est = toWorld(estimated_pos, cap);
+            servo_cmd = control_command.calculateCommandLos(world_est.x, world_est.y, fsm.getStateString(), dt);
         } else {
             servo_cmd = control_command.calculateCommand(estimated_pos.x, estimated_pos.y, fsm.getStateString(), dt);
         }
         last_cmd = servo_cmd;
+        // 명령 이력 기록 (2초 이전 기록은 정리, 최소 1개 유지)
+        {
+            const double now_ms = nowMs();
+            cmd_hist.push_back(CmdStamp{now_ms, servo_cmd.pan_cmd, servo_cmd.tilt_cmd});
+            while (cmd_hist.size() > 1 && cmd_hist.front().t_ms < now_ms - 2000.0) cmd_hist.pop_front();
+        }
         auto t_after_control = std::chrono::steady_clock::now();
 
         servo_output.sendCommand(servo_cmd);
@@ -900,7 +973,10 @@ int main(int argc, char** argv) {
                         << t_ms << "," << control_command.setpointX() << "," << control_command.setpointY() << ","
                         << estimated_pos.x << "," << estimated_pos.y << ","
                         << servo_cmd.pan_cmd << "," << servo_cmd.tilt_cmd << ","
-                        << control_command.kpX() << "\n";
+                        << control_command.kpX() << ","
+                        << cap.pan_cmd << "," << cap.tilt_cmd << "," << (los_mode ? "los" : "legacy") << ","
+                        << csv_raw_ncc << "," << csv_cand_box.x << "," << csv_cand_box.y << ","
+                        << csv_cand_box.width << "," << csv_cand_box.height << "\n";
         }
 
         // [진단용] 이번 프레임의 "카메라 대기"를 제외한 나머지(전처리~표시~waitKey) 소요 시간 누적
