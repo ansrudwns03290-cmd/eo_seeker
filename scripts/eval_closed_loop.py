@@ -14,6 +14,8 @@
   화면 끝     : 첫 TRACK 프레임 = t0, 조준점(화면 중심)까지 정착·오버슈트 (NFR-03 항목 아님, 참고)
   LOS 보상    : world_x = bbox 중심 x + k·cap_pan 의 std. 서보가 돌아도 정지 표적이면 일정해야 함 → k 후보별 비교
   드롭 추정   : read_interval_ms / 33.3ms 반올림 - 1 을 누락 프레임으로 셈 (기준 30fps)
+  시선각 (EO-29): CSV los_pan/los_tilt/los_rate_* (있을 때만). 정지 표적이면 서보가 돌아도 시선각은 일정하고
+                시선각속도는 0 근처여야 함 → TRACK 프레임의 std·평균을 실행별로 출력
 """
 import argparse, os
 import numpy as np, pandas as pd
@@ -96,6 +98,14 @@ def world_row(d, ks):
     return row
 
 
+def los_row(d):
+    return {"mode": d.ctrl_mode.iloc[0], "pan_range": d.pan_cmd.max() - d.pan_cmd.min(),
+            "tilt_range": d.tilt_cmd.max() - d.tilt_cmd.min(),
+            "los_pan_std": d.los_pan.std(), "los_tilt_std": d.los_tilt.std(),
+            "rate_pan_mean": d.los_rate_pan.mean(), "rate_pan_std": d.los_rate_pan.std(),
+            "rate_tilt_mean": d.los_rate_tilt.mean(), "rate_tilt_std": d.los_rate_tilt.std()}
+
+
 def table(title, rows):
     df = pd.DataFrame(rows)
     print(f"\n== {title} ==\n{df.round(2).to_string(index=False)}")
@@ -135,6 +145,10 @@ def main():
     if moving:
         table("LOS 보상 검증: world_x = bbox 중심 x + k·cap_pan 의 std (작을수록 보상이 맞음)",
               [{"run": n, **world_row(load(path(n)), a.k)} for n in moving])
+        los_runs = [n for n in moving if "los_pan" in pd.read_csv(path(n), nrows=0).columns]
+        if los_runs:
+            table("시선각 일정성 (EO-29): 정지 표적이면 std·속도 모두 0 근처 (°, °/s)",
+                  [{"run": n, **los_row(load(path(n)))} for n in los_runs])
 
     if verdict:
         print("\n== NFR-03 판정 ==")

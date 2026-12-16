@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <csignal>
 #include <deque>
+#include <limits>
 
 #include "input/VideoInput.hpp"
 #include "common/Frame.hpp"
@@ -23,6 +24,7 @@
 #include "state_estimation/StateEstimator.hpp"
 #include "fsm/FsmModule.hpp"
 #include "control/ControlCommand.hpp"
+#include "control/LosGeometry.hpp"
 #include "hardware_output/ServoOutput.hpp"
 #include "common/DebugConfig.hpp"
 
@@ -278,7 +280,7 @@ int main(int argc, char** argv) {
     if (metrics_csv.is_open()) {
         // [Metrics] track_ms 세부 구간(KCF 코어 / 업스케일 리사이즈 / NCC+ORB 검증 / 30프레임
         // 주기 재추출) 컬럼 추가. TRACK 상태가 아닌 프레임에서는 전부 0으로 채워진다.
-        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms,t_ms,sp_x,sp_y,est_x,est_y,pan_cmd,tilt_cmd,kp,cap_pan,cap_tilt,ctrl_mode,raw_ncc,cand_x,cand_y,cand_w,cand_h\n";
+        metrics_csv << "frame,fsm_state,read_ms,preprocess_ms,track_ms,track_kcf_ms,track_resize_ms,track_verify_ms,track_periodic_ms,track_is_upscaled,control_ms,servo_ms,visualize_ms,total_ms,reacquire_frames,bbox_x,bbox_y,bbox_w,bbox_h,kcf_scale,kcf_patch_w,kcf_patch_h,kcf_x,kcf_y,conf,exec_state,read_interval_ms,t_ms,sp_x,sp_y,est_x,est_y,pan_cmd,tilt_cmd,kp,cap_pan,cap_tilt,ctrl_mode,raw_ncc,cand_x,cand_y,cand_w,cand_h,los_pan,los_tilt,los_rate_pan,los_rate_tilt\n";
         // [Metrics] (코드 리뷰 3·4번) 기존 컬럼 위치·의미는 그대로 두고 끝에 추가한다.
         //   fsm_state        : 이번 프레임 처리 "후" 상태 (기존 정의, 기존 결과와 비교용)
         //   exec_state       : 이번 프레임에서 실제로 "실행한" 처리의 상태 (switch 진입 시점)
@@ -295,6 +297,10 @@ int main(int argc, char** argv) {
         // [Metrics] 재획득 기준값 분석용 컬럼. REACQUIRE 검증을 실행한 프레임에만 값, 그 외 -1.
         //   raw_ncc          : 후보의 재매핑 전 원시 NCC (현재 판정 0.60 ≈ 원시 0.39)
         //   cand_x..cand_h   : 검증한 후보 박스 (탈락한 후보도 GT와 비교해 진짜/가짜를 가르기 위해 기록)
+        // [Metrics] 시선각 출력 (EO-29, FR-12). 서보 명령각 기반 추정치.
+        //   los_pan, los_tilt           : 촬영 시점 지향각 + atan((추정 위치 - 영상 중심) / f) (°).
+        //                                 라이브 실행의 TRACK·LOST·REACQUIRE 프레임만, 그 외(파일 재생·SEARCH)는 nan
+        //   los_rate_pan, los_rate_tilt : LOS 모드 Kalman world 속도 ÷ k (°/s). legacy 모드는 Kalman이 화면 좌표라 nan
         std::cout << "[Metrics] 프레임별 타이밍 CSV 저장 경로: " << metrics_csv_path.string() << std::endl;
     } else {
         std::cerr << "[Metrics] 타이밍 CSV 파일을 열 수 없습니다: " << metrics_csv_path.string() << std::endl;
@@ -385,9 +391,14 @@ int main(int argc, char** argv) {
     if (const char* e = std::getenv("EO_SEEKER_PX_PER_DEG"))   px_per_deg   = std::atof(e);
     if (const char* e = std::getenv("EO_SEEKER_DELAY_MS"))     los_delay_ms = std::atof(e);
     if (const char* e = std::getenv("EO_SEEKER_LOS_GAIN"))     los_gain     = std::atof(e);
+    // [시선각 출력, EO-29] 초점거리(px). 12/16 간이 실측 959px (A4 거리별, 640×480 GStreamer 경로)
+    //   EO_SEEKER_FOCAL_PX=959 : 시선각 = 촬영 시점 지향각 + atan((화면 좌표 - 영상 중심) / f)
+    double focal_px = 959.0;
+    if (const char* e = std::getenv("EO_SEEKER_FOCAL_PX")) focal_px = std::atof(e);
     const double k_comp = los_mode ? px_per_deg : 0.0;   // 좌표 보상 계수 (legacy·파일 모드는 0 = 보상 없음)
     control_command.setPixelsPerDegree(px_per_deg);
     control_command.setLosGain(los_gain);
+    std::cout << "[LOS] 초점거리 f = " << focal_px << "px (시선각 출력은 라이브 실행만)" << std::endl;
     std::cout << "[Control] 모드: " << (los_mode ? "LOS (지향각 보상 + 지연 보상)" : "legacy (픽셀 증분)")
               << (los_mode ? ", px/° = " + std::to_string(px_per_deg) + ", 지연 = " + std::to_string(los_delay_ms)
                              + "ms, 이득 = " + std::to_string(los_gain) + "/s" : std::string())
@@ -945,6 +956,18 @@ int main(int argc, char** argv) {
         auto t_after_visualize = std::chrono::steady_clock::now();
 
         // [Metrics] 구간별 소요시간을 CSV 한 줄로 기록
+        // [시선각 출력, EO-29] 이번 프레임 처리 결과(estimated_pos·estimated_vel)와 촬영 시점 지향각(cap)으로 계산
+        const double kNaN = std::numeric_limits<double>::quiet_NaN();
+        double los_pan = kNaN, los_tilt = kNaN, los_rate_pan = kNaN, los_rate_tilt = kNaN;
+        if (!useFile && exec_state != "SEARCH") {
+            los_pan  = losgeom::losAngleDeg(cap.pan_cmd,  estimated_pos.x, current_frame.width  / 2.0, focal_px);
+            los_tilt = losgeom::losAngleDeg(cap.tilt_cmd, estimated_pos.y, current_frame.height / 2.0, focal_px);
+            if (los_mode) {
+                los_rate_pan  = losgeom::losRateDegPerSec(estimated_vel.x, px_per_deg);
+                los_rate_tilt = losgeom::losRateDegPerSec(estimated_vel.y, px_per_deg);
+            }
+        }
+
         if (metrics_csv.is_open()) {
             auto ms = [](const std::chrono::steady_clock::time_point& a,
                          const std::chrono::steady_clock::time_point& b) {
@@ -976,7 +999,8 @@ int main(int argc, char** argv) {
                         << control_command.kpX() << ","
                         << cap.pan_cmd << "," << cap.tilt_cmd << "," << (los_mode ? "los" : "legacy") << ","
                         << csv_raw_ncc << "," << csv_cand_box.x << "," << csv_cand_box.y << ","
-                        << csv_cand_box.width << "," << csv_cand_box.height << "\n";
+                        << csv_cand_box.width << "," << csv_cand_box.height << ","
+                        << los_pan << "," << los_tilt << "," << los_rate_pan << "," << los_rate_tilt << "\n";
         }
 
         // [진단용] 이번 프레임의 "카메라 대기"를 제외한 나머지(전처리~표시~waitKey) 소요 시간 누적
