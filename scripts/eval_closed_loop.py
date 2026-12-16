@@ -130,25 +130,36 @@ def main():
     pd.set_option("display.width", 200)
     verdict = {}
 
-    if a.static:
-        df = table("정지 RMS", [{"run": n, **static_row(load(path(n)))} for n in a.static])
+    # TRACK 프레임이 없는 실행(ROI 지정 전 종료 등)은 경고 후 건너뜀
+    data = {}
+    for n in dict.fromkeys(a.static + a.step_los + a.step_legacy + a.edge):
+        d = load(path(n))
+        if d.empty:
+            print(f"[skip] run {n}: TRACK 프레임 없음 (ROI 지정 전 종료 등) - 집계에서 제외")
+        else:
+            data[n] = d
+    ok = lambda runs: [n for n in runs if n in data]
+    static, step_los, step_legacy, edge = ok(a.static), ok(a.step_los), ok(a.step_legacy), ok(a.edge)
+
+    if static:
+        df = table("정지 RMS", [{"run": n, **static_row(data[n])} for n in static])
         verdict["정지 RMS ≤ 32px"] = df.rms_xy.mean() <= RMS_LIMIT
-        table("프레임 간격·드롭 추정 (정지 실행)", [{"run": n, **drop_row(path(n))} for n in a.static])
-    for name, runs in (("계단 LOS", a.step_los), ("계단 legacy", a.step_legacy)):
+        table("프레임 간격·드롭 추정 (정지 실행)", [{"run": n, **drop_row(path(n))} for n in static])
+    for name, runs in (("계단 LOS", step_los), ("계단 legacy", step_legacy)):
         if runs:
-            df = table(name, [{"run": n, **step_row(load(path(n)))} for n in runs])
+            df = table(name, [{"run": n, **step_row(data[n])} for n in runs])
             verdict[f"{name} 정착 ≤ 1.0s (전 회차)"] = (df.settle_s <= SETTLE_LIMIT).all()
             verdict[f"{name} 오버슈트 ≤ 20% (전 회차)"] = (df.overshoot_pct <= OVERSHOOT_LIMIT).all()
-    if a.edge:
-        table("화면 끝 초기 획득 (참고)", [{"run": n, **edge_row(load(path(n)))} for n in a.edge])
-    moving = a.step_los + a.step_legacy + a.edge
+    if edge:
+        table("화면 끝 초기 획득 (참고)", [{"run": n, **edge_row(data[n])} for n in edge])
+    moving = step_los + step_legacy + edge
     if moving:
         table("LOS 보상 검증: world_x = bbox 중심 x + k·cap_pan 의 std (작을수록 보상이 맞음)",
-              [{"run": n, **world_row(load(path(n)), a.k)} for n in moving])
-        los_runs = [n for n in moving if "los_pan" in pd.read_csv(path(n), nrows=0).columns]
+              [{"run": n, **world_row(data[n], a.k)} for n in moving])
+        los_runs = [n for n in moving if "los_pan" in data[n].columns]
         if los_runs:
             table("시선각 일정성 (EO-29): 정지 표적이면 std·속도 모두 0 근처 (°, °/s)",
-                  [{"run": n, **los_row(load(path(n)))} for n in los_runs])
+                  [{"run": n, **los_row(data[n])} for n in los_runs])
 
     if verdict:
         print("\n== NFR-03 판정 ==")
