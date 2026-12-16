@@ -177,3 +177,9 @@ add_executable(test_frame_drop_stats tests/test_frame_drop_stats.cpp)
 target_include_directories(test_frame_drop_stats PRIVATE include)
 target_link_libraries(test_frame_drop_stats PRIVATE gtest_main)
 gtest_discover_tests(test_frame_drop_stats)
+
+# LosGeometry(시선각·시선각속도 환산, EO-29) 단위테스트: 헤더 전용 순수 계산.
+add_executable(test_los_geometry tests/test_los_geometry.cpp)
+target_include_directories(test_los_geometry PRIVATE include)
+target_link_libraries(test_los_geometry PRIVATE gtest_main)
+gtest_discover_tests(test_los_geometry)

@@ -14,6 +14,8 @@
   화면 끝     : 첫 TRACK 프레임 = t0, 조준점(화면 중심)까지 정착·오버슈트 (NFR-03 항목 아님, 참고)
   LOS 보상    : world_x = bbox 중심 x + k·cap_pan 의 std. 서보가 돌아도 정지 표적이면 일정해야 함 → k 후보별 비교
   드롭 추정   : read_interval_ms / 33.3ms 반올림 - 1 을 누락 프레임으로 셈 (기준 30fps)
+  시선각 (EO-29): CSV los_pan/los_tilt/los_rate_* (있을 때만). 정지 표적이면 서보가 돌아도 시선각은 일정하고
+                시선각속도는 0 근처여야 함 → TRACK 프레임의 std·평균을 실행별로 출력
 """
 import argparse, os
 import numpy as np, pandas as pd
@@ -96,6 +98,14 @@ def world_row(d, ks):
     return row
 
 
+def los_row(d):
+    return {"mode": d.ctrl_mode.iloc[0], "pan_range": d.pan_cmd.max() - d.pan_cmd.min(),
+            "tilt_range": d.tilt_cmd.max() - d.tilt_cmd.min(),
+            "los_pan_std": d.los_pan.std(), "los_tilt_std": d.los_tilt.std(),
+            "rate_pan_mean": d.los_rate_pan.mean(), "rate_pan_std": d.los_rate_pan.std(),
+            "rate_tilt_mean": d.los_rate_tilt.mean(), "rate_tilt_std": d.los_rate_tilt.std()}
+
+
 def table(title, rows):
     df = pd.DataFrame(rows)
     print(f"\n== {title} ==\n{df.round(2).to_string(index=False)}")
@@ -120,21 +130,36 @@ def main():
     pd.set_option("display.width", 200)
     verdict = {}
 
-    if a.static:
-        df = table("정지 RMS", [{"run": n, **static_row(load(path(n)))} for n in a.static])
+    # TRACK 프레임이 없는 실행(ROI 지정 전 종료 등)은 경고 후 건너뜀
+    data = {}
+    for n in dict.fromkeys(a.static + a.step_los + a.step_legacy + a.edge):
+        d = load(path(n))
+        if d.empty:
+            print(f"[skip] run {n}: TRACK 프레임 없음 (ROI 지정 전 종료 등) - 집계에서 제외")
+        else:
+            data[n] = d
+    ok = lambda runs: [n for n in runs if n in data]
+    static, step_los, step_legacy, edge = ok(a.static), ok(a.step_los), ok(a.step_legacy), ok(a.edge)
+
+    if static:
+        df = table("정지 RMS", [{"run": n, **static_row(data[n])} for n in static])
         verdict["정지 RMS ≤ 32px"] = df.rms_xy.mean() <= RMS_LIMIT
-        table("프레임 간격·드롭 추정 (정지 실행)", [{"run": n, **drop_row(path(n))} for n in a.static])
-    for name, runs in (("계단 LOS", a.step_los), ("계단 legacy", a.step_legacy)):
+        table("프레임 간격·드롭 추정 (정지 실행)", [{"run": n, **drop_row(path(n))} for n in static])
+    for name, runs in (("계단 LOS", step_los), ("계단 legacy", step_legacy)):
         if runs:
-            df = table(name, [{"run": n, **step_row(load(path(n)))} for n in runs])
+            df = table(name, [{"run": n, **step_row(data[n])} for n in runs])
             verdict[f"{name} 정착 ≤ 1.0s (전 회차)"] = (df.settle_s <= SETTLE_LIMIT).all()
             verdict[f"{name} 오버슈트 ≤ 20% (전 회차)"] = (df.overshoot_pct <= OVERSHOOT_LIMIT).all()
-    if a.edge:
-        table("화면 끝 초기 획득 (참고)", [{"run": n, **edge_row(load(path(n)))} for n in a.edge])
-    moving = a.step_los + a.step_legacy + a.edge
+    if edge:
+        table("화면 끝 초기 획득 (참고)", [{"run": n, **edge_row(data[n])} for n in edge])
+    moving = step_los + step_legacy + edge
     if moving:
         table("LOS 보상 검증: world_x = bbox 중심 x + k·cap_pan 의 std (작을수록 보상이 맞음)",
-              [{"run": n, **world_row(load(path(n)), a.k)} for n in moving])
+              [{"run": n, **world_row(data[n], a.k)} for n in moving])
+        los_runs = [n for n in moving if "los_pan" in data[n].columns]
+        if los_runs:
+            table("시선각 일정성 (EO-29): 정지 표적이면 std·속도 모두 0 근처 (°, °/s)",
+                  [{"run": n, **los_row(data[n])} for n in los_runs])
 
     if verdict:
         print("\n== NFR-03 판정 ==")
