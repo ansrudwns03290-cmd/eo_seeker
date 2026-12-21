@@ -61,6 +61,13 @@ const osThreadAttr_t UartTask_attributes = {
   .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityNormal,
 };
+/* Definitions for ControlTask */
+osThreadId_t ControlTaskHandle;
+const osThreadAttr_t ControlTask_attributes = {
+  .name = "ControlTask",
+  .stack_size = 256 * 4,
+  .priority = (osPriority_t) osPriorityHigh,
+};
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
@@ -69,6 +76,7 @@ const osThreadAttr_t UartTask_attributes = {
 
 void StartLedTask(void *argument);
 void StartUartTask(void *argument);
+void StartControlTask(void *argument);
 
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 
@@ -104,6 +112,9 @@ void MX_FREERTOS_Init(void) {
 
   /* creation of UartTask */
   UartTaskHandle = osThreadNew(StartUartTask, NULL, &UartTask_attributes);
+
+  /* creation of ControlTask */
+  ControlTaskHandle = osThreadNew(StartControlTask, NULL, &ControlTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -153,6 +164,27 @@ void StartUartTask(void *argument)
     osDelay(1000);
   }
   /* USER CODE END StartUartTask */
+}
+
+/* USER CODE BEGIN Header_StartControlTask */
+/**
+* @brief Function implementing the ControlTask thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartControlTask */
+void StartControlTask(void *argument)
+{
+  /* USER CODE BEGIN StartControlTask */
+  const TickType_t kPeriod = pdMS_TO_TICKS(10);
+  TickType_t last_wake = xTaskGetTickCount();
+  /* Infinite loop */
+  for(;;)
+  {
+    vTaskDelayUntil(&last_wake, kPeriod);
+    HAL_GPIO_TogglePin(CTRL_TICK_GPIO_Port, CTRL_TICK_Pin);
+  }
+  /* USER CODE END StartControlTask */
 }
 
 /* Private application code --------------------------------------------------*/

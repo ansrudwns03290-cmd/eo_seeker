@@ -59,6 +59,8 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define LD2_Pin GPIO_PIN_5
 #define LD2_GPIO_Port GPIOA
+#define CTRL_TICK_Pin GPIO_PIN_8
+#define CTRL_TICK_GPIO_Port GPIOA
 
 /* USER CODE BEGIN Private defines */
 
