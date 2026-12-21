@@ -140,6 +140,7 @@ void StartLedTask(void *argument)
   for(;;)
   {
 	HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+	HAL_GPIO_TogglePin(LED_TICK_GPIO_Port, LED_TICK_Pin);
     osDelay(500);
   }
   /* USER CODE END StartLedTask */

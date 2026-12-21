@@ -61,6 +61,8 @@ void Error_Handler(void);
 #define LD2_GPIO_Port GPIOA
 #define CTRL_TICK_Pin GPIO_PIN_8
 #define CTRL_TICK_GPIO_Port GPIOA
+#define LED_TICK_Pin GPIO_PIN_9
+#define LED_TICK_GPIO_Port GPIOA
 
 /* USER CODE BEGIN Private defines */
 
