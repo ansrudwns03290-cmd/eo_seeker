@@ -100,8 +100,8 @@ int main(void)
   /* USER CODE BEGIN 2 */
 
   /* EO-22 단독 시험: 추정 중립 펄스 출력 (캘리브레이션 실측 전 값) */
-  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, 1572); // 팬 중립 (추정)
-  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_2, 1792); // 틸트 중립 (추정)
+  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, 1540); // 팬 중립 (추정)
+  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_2, 1755); // 틸트 중립 (추정)
   HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
   HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_2);
   /* USER CODE END 2 */
