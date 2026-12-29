@@ -26,6 +26,9 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
+#include "queue.h"
+#include "tim.h"
+#include "servo_cmd.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -45,7 +48,16 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
+/* D4: 크기 1 명령 큐 — 최신 명령 1개만 유지 */
+static QueueHandle_t s_cmd_queue;
 
+/* 단독 시험용 명령 주입 태스크 (EO-23에서 CommTask로 대체) */
+osThreadId_t TestCmdTaskHandle;
+static const osThreadAttr_t TestCmdTask_attributes = {
+  .name = "TestCmdTask",
+  .stack_size = 256 * 4,
+  .priority = (osPriority_t) osPriorityAboveNormal,
+};
 /* USER CODE END Variables */
 /* Definitions for LedTask */
 osThreadId_t LedTaskHandle;
@@ -71,7 +83,7 @@ const osThreadAttr_t ControlTask_attributes = {
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
-
+static void StartTestCmdTask(void *argument);
 /* USER CODE END FunctionPrototypes */
 
 void StartLedTask(void *argument);
@@ -103,7 +115,8 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE END RTOS_TIMERS */
 
   /* USER CODE BEGIN RTOS_QUEUES */
-  /* add queues, ... */
+  s_cmd_queue = xQueueCreate(1, sizeof(ServoCmd));
+  configASSERT(s_cmd_queue != NULL);
   /* USER CODE END RTOS_QUEUES */
 
   /* Create the thread(s) */
@@ -117,7 +130,7 @@ void MX_FREERTOS_Init(void) {
   ControlTaskHandle = osThreadNew(StartControlTask, NULL, &ControlTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* add threads, ... */
+  TestCmdTaskHandle = osThreadNew(StartTestCmdTask, NULL, &TestCmdTask_attributes);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -179,17 +192,49 @@ void StartControlTask(void *argument)
   /* USER CODE BEGIN StartControlTask */
   const TickType_t kPeriod = pdMS_TO_TICKS(10);
   TickType_t last_wake = xTaskGetTickCount();
+  ServoCmd cmd;
   /* Infinite loop */
   for(;;)
   {
     vTaskDelayUntil(&last_wake, kPeriod);
     HAL_GPIO_TogglePin(CTRL_TICK_GPIO_Port, CTRL_TICK_Pin);
+
+    /* TODO(직접) ① 큐에서 최신 명령 읽기 — 꺼내지 않고 들여다보기, 대기 시간 0 (D4)
+     *   - 명령이 아직 한 번도 없으면 이번 주기는 아무것도 하지 않음 → 부팅 중립 유지 */
+
+    /* TODO(직접) ② 팬·틸트 각도를 µs로 변환 (ServoCmd_PanToUs / ServoCmd_TiltToUs) */
+
+    /* TODO(직접) ③ 변환한 µs를 TIM3 CH1(팬)·CH2(틸트) CCR에 기록 */
   }
   /* USER CODE END StartControlTask */
 }
 
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
+static void StartTestCmdTask(void *argument)
+{
+  /* {팬, 틸트} 0.01° 단위, 각 1초 유지. 모두 기계 한계 안쪽 */
+  static const struct { int32_t pan; int32_t tilt; } kSeq[] = {
+    {  9000,  9000 },   /* 중립                       → 1540 / 1755us */
+    {  7000,  9000 },   /* 팬 -20° (왼쪽)             → 약 1757us */
+    { 11000,  9000 },   /* 팬 +20° (오른쪽)           → 약 1323us */
+    {  9000,  9000 },
+    {  9000,  8000 },   /* 틸트 -10° (위쪽)           → 약 1647us */
+    {  9000, 10000 },   /* 틸트 +10° (아래쪽)         → 약 1863us */
+  };
+  const size_t kN = sizeof(kSeq) / sizeof(kSeq[0]);
+  size_t i = 0;
+  ServoCmd cmd;
 
+  for(;;)
+  {
+    /* TODO(직접) ④ cmd에 kSeq[i]의 팬·틸트 각도와 현재 tick(수신 시각) 채우기 */
+
+    /* TODO(직접) ⑤ 큐에 넣기 — 크기 1 큐에 덮어쓰기, 송신 측이 절대 막히지 않게 (D4) */
+
+    i = (i + 1) % kN;
+    osDelay(1000);
+  }
+}
 /* USER CODE END Application */
 
